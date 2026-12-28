@@ -59,6 +59,9 @@ func TestEnumText(t *testing.T) {
 		{"velocity_quota", CategoryVelocityQuota, new(Category)},
 		{"hitl_escalation", CategoryHITLEscalation, new(Category)},
 		{"context_taint", CategoryContextTaint, new(Category)},
+		{"aws_secrets_manager", SecretAWS, new(SecretProvider)},
+		{"local_env", SecretLocalEnv, new(SecretProvider)},
+		{"mock_sandbox", SecretSandbox, new(SecretProvider)},
 		{"single_owner", CallerSingleOwner, new(CallerMode)},
 		{"shared_bot", CallerSharedBot, new(CallerMode)},
 		{"autonomous", CallerAutonomous, new(CallerMode)},
@@ -88,7 +91,7 @@ func TestEnumText(t *testing.T) {
 }
 
 func TestUnsetIdentityEnumsDoNotMarshal(t *testing.T) {
-	for _, v := range []encoding.TextMarshaler{CallerMode(0), Trigger(0), Category(0), Effect(200)} {
+	for _, v := range []encoding.TextMarshaler{CallerMode(0), Trigger(0), Category(0), SecretProvider(0), Effect(200)} {
 		if b, err := v.MarshalText(); err == nil {
 			t.Errorf("%T(%v) marshalled to %q, want an error", v, v, b)
 		}

@@ -29,6 +29,12 @@ type AuditSink interface {
 	Export(ctx context.Context, events []contracts.AuditEvent) error
 }
 
+// SecretResolver fetches a connector's secret at call time. It must never cache, store or
+// log the secret. The caller clears the returned bytes after use.
+type SecretResolver interface {
+	Resolve(ctx context.Context, tenant contracts.TenantID, ref contracts.SecretRef) ([]byte, error)
+}
+
 // NoopEntitlements grants nothing.
 type NoopEntitlements struct{}
 

@@ -89,6 +89,20 @@ var triggerNames = []string{"", "interactive", "cron", "webhook"}
 func (t Trigger) MarshalText() ([]byte, error)  { return enumText(triggerNames, t) }
 func (t *Trigger) UnmarshalText(b []byte) error { return parseEnum(triggerNames, t, b) }
 
+// SecretProvider is where a connector's secret lives. The zero value is invalid.
+type SecretProvider uint8
+
+const (
+	SecretAWS SecretProvider = iota + 1
+	SecretLocalEnv
+	SecretSandbox
+)
+
+var secretProviderNames = []string{"", "aws_secrets_manager", "local_env", "mock_sandbox"}
+
+func (p SecretProvider) MarshalText() ([]byte, error)  { return enumText(secretProviderNames, p) }
+func (p *SecretProvider) UnmarshalText(b []byte) error { return parseEnum(secretProviderNames, p, b) }
+
 // enumText and parseEnum treat an empty name as an invalid value.
 func enumText[E ~uint8](names []string, e E) ([]byte, error) {
 	if int(e) >= len(names) || names[e] == "" {
