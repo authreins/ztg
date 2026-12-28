@@ -51,7 +51,7 @@ Rather than forcing users through multi-table IAM role hierarchies, ZTG models a
 3. **Agent Connections (`agents`):** Named connection profiles (e.g., `claude-finops`, `hermes-support`, `n8n-refunds`) with:
    * Dedicated MCP endpoint (`/t/{tenant_slug}/a/{agent_slug}/mcp`) + cryptographically bound JWT (`act.sub == agent_id`; URL/JWT mismatch fails closed).
    * `caller_mode`: `single_owner` (coding agent) | `shared_bot` (multi-user Slack/Teams bot passing `human.groups` / `human.sub` claims to prevent confused-deputy escalation) | `autonomous` (unattended workflow/cron).
-   * Attached Policy Packs + optional **narrowing-only** overrides (lower caps or extra denies/hides only).
+   * Attached Policy Packs + optional **narrowing-only** overrides (lower caps, or extra denies, hides or approvals only; an override can never contain `ALLOW`).
    * **Deterministic Plain-English Summary:** Rendered directly from the compiled rule AST (zero LLM involved) to display an exact, hallucination-free *"Effective Surface"* preview on every Agent page.
 
 ### Evaluation Precedence & Graceful Denials
@@ -60,7 +60,9 @@ Strict Chain of Responsibility order:
 
 * **Effect precedence:** `Explicit DENY` > `REQUIRE_APPROVAL` > `ALLOW` > `Default DENY`. `REQUIRE_APPROVAL` is a conditional allow, so it needs no separate `ALLOW` rule.
 * This match comes before quota and approval, so a call no rule permits never reserves budget or asks a person to approve it.
-* Tools matched by `REQUIRE_APPROVAL` and not by an `Explicit DENY` stay visible in `tools/list`.
+* **Several packs on one agent:** the strictest effect wins and every matching quota applies.
+* **`tools/list` visibility:** a tool is hidden if an unconditional `DENY` (empty `when`) matches it, if no `ALLOW` or `REQUIRE_APPROVAL` rule matches it, or if it is not approved in `ztg.lock.json`. A `DENY` that depends on arguments leaves the tool visible.
+* **Rule evaluation errors fail closed:** `when` is evaluated only after the tool and subject match. If it cannot be evaluated, the call is denied with `status: "RULE_EVAL_ERROR"` and `retryable_with_modification: true`, naming the missing field without exposing CEL internals. Rules must guard optional fields with `has(args.field)`.
 * Supports **Shadow Mode** (observe-only logging) and **Enforce Mode** per Agent.
 * All policy denials return a valid MCP JSON-RPC response (`isError: true`) containing a structured `GracefulDenyPayload` (`status`, `audit_id`, `retryable_with_modification`, `violations`) so clients like Claude Code, Hermes, and n8n self-correct or halt cleanly without crashing.
 
@@ -110,7 +112,10 @@ Any newly discovered upstream MCP tool not yet approved in `ztg.lock.json` is au
   * Operators can clear false-positive taint immediately via `/agents` in `ztg-control`.
 
 ### 5.3 Atomic Quota Settlement & Idempotency State Machine
-Quotas execute atomically in Redis Lua (`RESERVED -> COMMITTED | RELEASED | IN_DOUBT`) using integer `Cents int64` (never `float64`):
+Quotas execute atomically in Redis Lua (`RESERVED -> COMMITTED | RELEASED | IN_DOUBT`) using integer `Cents int64` (never `float64`).
+
+* **Quota scope:** Pack and Agent Override caps are per agent (`ztg:{tid}:quota:agent:{agent_id}:{rule_id}`). Org Guardrail caps are shared by all of the tenant's agents (`ztg:{tid}:quota:org:{rule_id}`). A call that matches both reserves and releases both buckets in the same Lua call.
+* **Currency:** each money cap names one currency; a call in any other currency is denied.
 
 | Upstream Outcome | State Transition | Rationale |
 | :--- | :--- | :--- |
@@ -136,11 +141,16 @@ Quotas execute atomically in Redis Lua (`RESERVED -> COMMITTED | RELEASED | IN_D
 | **Audit Queue (`XADD`) Failure** | Allow execution; emit loud structured error log (`audit_dropped_read`) + increment dropped-audit metric on runtime heartbeat. *(// shortcut: no fallback in-memory ring buffer yet)* | **Fail Closed (`AUDIT_UNAVAILABLE`).** |
 
 ### 5.6 Multi-Tenancy, Security & Tamper-Evident Audit
-* **PostgreSQL 18 RLS:** Every tenant-scoped table enforces `FORCE ROW LEVEL SECURITY` using `current_setting('app.current_tenant_id', true)::uuid`. Every DB transaction runs `SET LOCAL app.current_tenant_id = $1` under a non-superuser role (safe with PgBouncer transaction pooling).
+* **PostgreSQL 18 RLS:** Every tenant-scoped table enforces `FORCE ROW LEVEL SECURITY` using `current_setting('app.current_tenant_id', true)::uuid`. Every DB transaction runs `SET LOCAL app.current_tenant_id = $1` under the non-superuser role `ztg_app` (safe with PgBouncer transaction pooling).
+* **Cross-Tenant Database Access (only two exceptions):**
+  * `ztg_outbox_relay`, a non-superuser role with `SELECT` and `UPDATE (published_at)` on `outbox_events` only, through an RLS policy scoped to that role and table.
+  * Pre-login tenant lookup, one `SECURITY DEFINER` function that returns only `(tenant_id, slug, status)`. Its owner is a non-superuser role, it sets `search_path = pg_catalog, public`, and only `ztg_app` can execute it. Because `FORCE ROW LEVEL SECURITY` also applies to the owner, the owner needs its own read policy on `tenants`. The body uses schema-qualified table names, so a temporary table cannot shadow `tenants`.
 * **Redis Key Scoping:** All state and live SSE keys are strictly `ztg:{tid}:...`. Only these global bus keys may omit the tenant prefix: `ztg:events:policy`, `ztg:events:killswitch`, `ztg:audit:stream`, `ztg:runtime:nodes`, `ztg:versions:all`. Every shared-stream entry must carry a validated `tid` UUID; producers refuse to write, and consumers refuse to process, an entry without one.
 * **Zero-Storage Secrets:** `SecretResolver` returns `[]byte` (never `string`), injected at dispatch and wiped via `defer clear(buf)`. Modes: `AWSSecretsManagerResolver` (`sts:AssumeRole` + unique tenant `ExternalId`), `LocalEnvResolver` (Docker OSS), and `MockSandboxResolver` (instant 60s trials).
 * **SSRF Protection:** Custom `net.Dialer` Control hook blocks loopback, link-local, RFC1918, and ULA IP ranges unless `ALLOW_PRIVATE_UPSTREAMS=true` (local Docker dev).
-* **Audit Chain:** `internal/audit` strips secrets/PII (`Authorization`, `X-Api-Key`, `sk_live_`, `AKIA`, JWTs) before `XADD ztg:audit:stream`. `ztg-control` consumes via `XREADGROUP` (with `XAUTOCLAIM`), computes per-tenant `row_hash = sha256(prev_hash || canonical_json)`, writes to monthly range-partitioned `audit_logs`, and exposes verification via `GET /api/v1/audit/verify` and `ztg-ctl verify-audit`.
+* **Audit Chain:** `internal/audit` strips secrets/PII (`Authorization`, `X-Api-Key`, `sk_live_`, `AKIA`, JWTs) before `XADD ztg:audit:stream`. `ztg-control` consumes via `XREADGROUP` (with `XAUTOCLAIM`), computes per-tenant `row_hash = sha256(prev_hash || canonical_json)`, stores the exact hashed bytes, writes to monthly range-partitioned `audit_logs`, and exposes verification via `GET /api/v1/audit/verify` and `ztg-ctl verify-audit`.
+* **Audit Signatures:** each row's `row_sig` is an Ed25519 signature over `tenant_id || seq || row_hash` in fixed-width binary (16 + 8 big-endian + 32 bytes), using a key kept outside Postgres. Someone with full database access therefore cannot rewrite history undetected.
+  * **Known limit:** signatures do not reveal deleted tail rows or a rollback to an older state. Detecting those needs an external anchor, such as a future `ext.AuditSink`.
 
 ---
 
