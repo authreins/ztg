@@ -19,7 +19,7 @@ import (
 )
 
 // These tests need a real Redis (`make dev-up`) and fail without one. Each test uses a
-// tenant of its own, so they never touch other data.
+// tenant of its own.
 
 const (
 	reserved  = contracts.StateReserved
@@ -30,7 +30,7 @@ const (
 
 type fixture struct {
 	*testing.T
-	q      *Quotas
+	q      *Bus
 	rdb    *goredis.Client
 	tenant contracts.TenantID
 	agent  contracts.AgentID
@@ -39,11 +39,13 @@ type fixture struct {
 	clock  time.Time
 }
 
+// setup uses a Redis database that is only for tests, because some streams are shared by
+// all tenants.
 func setup(t *testing.T) *fixture {
 	t.Helper()
-	rdb := goredis.NewClient(&goredis.Options{Addr: cmp.Or(os.Getenv("ZTG_TEST_REDIS_ADDR"), "127.0.0.1:56379")})
+	rdb := goredis.NewClient(&goredis.Options{Addr: cmp.Or(os.Getenv("ZTG_TEST_REDIS_ADDR"), "127.0.0.1:56379"), DB: 9})
 	f := &fixture{
-		T: t, q: NewQuotas(rdb), rdb: rdb, clock: time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC),
+		T: t, q: NewBus(rdb), rdb: rdb, clock: time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC),
 		tenant: contracts.NewTenantID(), agent: contracts.NewAgentID(), token: contracts.NewTokenID(),
 	}
 	f.q.now = func() time.Time {
@@ -53,6 +55,9 @@ func setup(t *testing.T) *fixture {
 	}
 	t.Cleanup(func() {
 		ctx := context.Background()
+		if err := rdb.Del(ctx, PolicyStream, KillSwitchStream, auditStream).Err(); err != nil {
+			t.Error(err)
+		}
 		if keys := f.keys(ctx); len(keys) > 0 {
 			if err := rdb.Del(ctx, keys...).Err(); err != nil {
 				t.Error(err)
@@ -551,16 +556,16 @@ func TestKillSwitch(t *testing.T) {
 	f := setup(t)
 	q := cents("q", 100, time.Hour)
 	version := int64(0)
-	set := func(target Target, on bool) {
+	set := func(target engine.Target, on bool) {
 		t.Helper()
 		version++
-		if err := f.q.SetRevoked(t.Context(), f.tenant, target, on, version); err != nil {
+		if _, err := f.q.SetKillSwitch(t.Context(), f.tenant, engine.KillSwitch{Target: target, On: on}, version); err != nil {
 			t.Fatal(err)
 		}
 	}
-	set(TargetAgent(contracts.NewAgentID()), true)
-	set(TargetToken(contracts.NewTokenID()), true)
-	for name, target := range map[string]Target{"tenant": TargetTenant, "agent": TargetAgent(f.agent), "token": TargetToken(f.token)} {
+	set(engine.TargetAgent(contracts.NewAgentID()), true)
+	set(engine.TargetToken(contracts.NewAgentID(), contracts.NewTokenID()), true)
+	for name, target := range map[string]engine.Target{"tenant": engine.TargetTenant(), "agent": engine.TargetAgent(f.agent), "token": engine.TargetToken(f.agent, f.token)} {
 		id := f.reserve(f.request(name, 100, q)) // others are switched off, not this one
 		set(target, true)
 		if _, err := f.q.Reserve(t.Context(), f.request("x", 0)); !errors.Is(err, engine.ErrRevoked) {
@@ -579,7 +584,7 @@ func TestKillSwitch(t *testing.T) {
 	r := f.request("retry", 0)
 	r.RetrySafe = true
 	id := f.run(r, inDoubt)
-	set(TargetAgent(f.agent), true)
+	set(engine.TargetAgent(f.agent), true)
 	if err := f.send(id); !errors.Is(err, engine.ErrRevoked) {
 		t.Errorf("Send of a retry = %v, want ErrRevoked", err)
 	}
@@ -590,7 +595,7 @@ func TestKillSwitchIgnoresOldChanges(t *testing.T) {
 	f := setup(t)
 	apply := func(on bool, version int64) {
 		t.Helper()
-		if err := f.q.SetRevoked(t.Context(), f.tenant, TargetTenant, on, version); err != nil {
+		if _, err := f.q.SetKillSwitch(t.Context(), f.tenant, engine.KillSwitch{Target: engine.TargetTenant(), On: on}, version); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -686,7 +691,7 @@ func TestIncompleteRequests(t *testing.T) {
 func TestKeysStayInTheTenant(t *testing.T) {
 	f := setup(t)
 	f.run(f.request("a", 1, cents("q", 100, time.Hour), org(calls("o", 5, time.Hour))), inDoubt)
-	if err := f.q.SetRevoked(t.Context(), f.tenant, TargetTenant, true, 1); err != nil {
+	if _, err := f.q.SetKillSwitch(t.Context(), f.tenant, engine.KillSwitch{Target: engine.TargetTenant(), On: true}, 1); err != nil {
 		t.Fatal(err)
 	}
 	keys := f.keys(t.Context())

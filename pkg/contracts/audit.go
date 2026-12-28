@@ -24,6 +24,15 @@ type AuditEvent struct {
 	OccurredAt    time.Time       `json:"occurred_at"`
 	// Reservation is set if the call reserved quota, and says where that stands now.
 	Reservation *Reservation `json:"reservation,omitempty"`
+	// Approval is set if a person must approve the call, and says where that stands now.
+	Approval *Approval `json:"approval,omitempty"`
+}
+
+// Approval is a request to a person to approve one call. It holds that call's Reservation.
+type Approval struct {
+	ID        ApprovalID    `json:"id"`
+	State     ApprovalState `json:"state"`
+	ExpiresAt time.Time     `json:"expires_at"`
 }
 
 // Reservation is the budget that one call holds. Its agent, tool and arguments are those

@@ -18,6 +18,8 @@ var (
 	ErrCoordUninitialized = errors.New("coordination store is not initialized for this tenant")
 	// ErrRevoked means the tenant, the agent or its token was switched off.
 	ErrRevoked = errors.New("agent is revoked")
+	// ErrNotApproved means a person must approve the call first.
+	ErrNotApproved = errors.New("call is not approved")
 	// ErrNotReserved means the reservation is unknown, settled, expired or already sent,
 	// so the call must not be sent.
 	ErrNotReserved = errors.New("reservation does not allow this")
@@ -45,6 +47,12 @@ func (e *ConflictError) Error() string {
 	return fmt.Sprintf("the outcome of an identical call is in doubt, reservation %s", e.Earlier)
 }
 
+// DeniedError means a person has refused an identical call, and the request for it has not
+// expired yet.
+type DeniedError struct{ Approval contracts.Approval }
+
+func (e *DeniedError) Error() string { return fmt.Sprintf("approval %s was denied", e.Approval.ID) }
+
 // ReserveRequest sets budget aside for one call.
 type ReserveRequest struct {
 	ID      contracts.ReservationID
@@ -67,6 +75,9 @@ type ReserveRequest struct {
 	Amount *contracts.Cents
 	// Hold is how long the budget waits for the call to be sent, such as for approval.
 	Hold time.Duration
+	// Approval is set if a person must approve the call first. The call then cannot be
+	// sent without it.
+	Approval contracts.ApprovalID
 }
 
 // Reserved is a call that may go ahead.
@@ -75,6 +86,9 @@ type Reserved struct {
 	// repeat of an earlier one and must use that one's idempotency key.
 	ID    contracts.ReservationID
 	Retry bool
+	// Approval is set if the call waits for a person. An identical call that already
+	// waits is joined, so ID and Approval.ID may be those of the earlier one.
+	Approval *contracts.Approval
 }
 
 // SendRequest marks a reserved call as sent, right before it goes out.

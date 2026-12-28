@@ -14,6 +14,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/authreins/ztg/internal/audit"
+	"github.com/authreins/ztg/internal/auth"
+	"github.com/authreins/ztg/internal/engine"
 	"github.com/authreins/ztg/internal/store/postgres/sqlcgen"
 	"github.com/authreins/ztg/internal/tenant"
 	"github.com/authreins/ztg/pkg/contracts"
@@ -24,6 +26,10 @@ var (
 	ErrTenantNotFound = errors.New("tenant not found")
 	// ErrNotInDoubt means a reservation is unknown, or its outcome is already settled.
 	ErrNotInDoubt = errors.New("reservation is not in doubt")
+	// ErrNotPending means an approval is unknown, answered already or expired.
+	ErrNotPending = errors.New("approval is not pending")
+	// ErrPermanent means a kill-switch cannot be turned off again.
+	ErrPermanent  = errors.New("a revoked token cannot be restored")
 	ErrPackExists = errors.New("a policy pack with this name already exists")
 	// ErrUnsafeRole means the connection would ignore row-level security.
 	ErrUnsafeRole = errors.New("database role bypasses row-level security")
@@ -173,7 +179,7 @@ func (s *Store) PublishPolicy(ctx context.Context, build func(q *sqlcgen.Queries
 		if err := q.SetActiveVersion(ctx, sqlcgen.SetActiveVersionParams{TenantID: id, ActiveVersion: version}); err != nil {
 			return fmt.Errorf("activate policy version: %w", err)
 		}
-		if err := q.InsertOutboxEvent(ctx, sqlcgen.InsertOutboxEventParams{TenantID: id, Topic: TopicPolicy, Payload: event}); err != nil {
+		if err := q.InsertOutboxEvent(ctx, sqlcgen.InsertOutboxEventParams{TenantID: id, Topic: engine.TopicPolicy, Payload: event}); err != nil {
 			return fmt.Errorf("queue policy version: %w", err)
 		}
 		return nil
@@ -185,8 +191,8 @@ func (s *Store) PublishPolicy(ctx context.Context, build func(q *sqlcgen.Queries
 }
 
 // AppendAudit adds an event to the tenant's audit chain. An event that is already there
-// is skipped, because the audit stream can deliver one twice. The event's reservation is
-// saved in the same transaction.
+// is skipped, because the audit stream can deliver one twice. The event's reservation and
+// approval are saved in the same transaction.
 //
 // shortcut: one transaction per event, revisit when one tenant's audit stream lags.
 func (s *Store) AppendAudit(ctx context.Context, key ed25519.PrivateKey, kid string, e contracts.AuditEvent) error {
@@ -214,6 +220,11 @@ func (s *Store) AppendAudit(ctx context.Context, key ed25519.PrivateKey, kid str
 				return fmt.Errorf("save reservation: %w", err)
 			}
 		}
+		if e.Approval != nil {
+			if err := saveTicket(ctx, q, e); err != nil {
+				return fmt.Errorf("save approval: %w", err)
+			}
+		}
 		if err := q.SetAuditHead(ctx, sqlcgen.SetAuditHeadParams{TenantID: id, Seq: row.Seq, RowHash: row.Hash[:]}); err != nil {
 			return fmt.Errorf("move audit chain head: %w", err)
 		}
@@ -239,24 +250,118 @@ func upsertReservation(ctx context.Context, q *sqlcgen.Queries, e contracts.Audi
 	})
 }
 
-// Reconciliation tells the bus how a call in doubt turned out.
-type Reconciliation struct {
-	ID    contracts.ReservationID    `json:"id"`
-	State contracts.ReservationState `json:"state"`
+func saveTicket(ctx context.Context, q *sqlcgen.Queries, e contracts.AuditEvent) error {
+	switch e.Approval.State {
+	case contracts.ApprovalPending:
+		if e.Reservation == nil {
+			return errors.New("an approval needs a reservation")
+		}
+		return q.InsertTicket(ctx, sqlcgen.InsertTicketParams{
+			TenantID: e.TenantID, ID: e.Approval.ID, AgentID: e.AgentID, Connector: e.Reservation.Connector, ToolName: e.Tool,
+			ArgsSha256: e.ArgsSHA256, RedactedArgs: e.RedactedArgs, ReservationID: e.Reservation.ID, ExpiresAt: e.Approval.ExpiresAt,
+		})
+	case contracts.ApprovalConsumed, contracts.ApprovalExpired:
+		status, err := e.Approval.State.MarshalText()
+		if err != nil {
+			return err
+		}
+		return q.CloseTicket(ctx, sqlcgen.CloseTicketParams{TenantID: e.TenantID, ID: e.Approval.ID, Status: string(status)})
+	}
+	return nil // the event only repeats a person's answer
+}
+
+// DecideApproval records a person's answer and queues it for Redis, with a signed permit if
+// they approve. Only the first answer counts. The caller must check that user may decide.
+func (s *Store) DecideApproval(ctx context.Context, key auth.SigningKey, id contracts.ApprovalID, user contracts.UserID, approve bool) error {
+	state := contracts.ApprovalDenied
+	if approve {
+		state = contracts.ApprovalApproved
+	}
+	status, err := state.MarshalText()
+	if err != nil {
+		return err
+	}
+	return s.InTenant(ctx, func(tenantID contracts.TenantID, q *sqlcgen.Queries) error {
+		t, err := q.DecideTicket(ctx, sqlcgen.DecideTicketParams{TenantID: tenantID, ID: id, Status: string(status), DecidedBy: &user})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotPending
+		}
+		if err != nil {
+			return fmt.Errorf("decide approval: %w", err)
+		}
+		d := engine.Decision{ID: id, Approved: approve}
+		if approve {
+			d.Permit, err = auth.SignPermit(key, auth.Permit{
+				Tenant: tenantID, Approval: id, Reservation: t.ReservationID, Agent: t.AgentID,
+				Connector: t.Connector, Tool: t.ToolName, ArgsSHA256: t.ArgsSha256, ExpiresAt: t.ExpiresAt,
+			})
+			if err != nil {
+				return err
+			}
+		}
+		return queue(ctx, q, tenantID, engine.TopicApproval, d)
+	})
+}
+
+// SetKillSwitch turns a target off or on and queues the change for Redis. Repeating a
+// change does nothing.
+func (s *Store) SetKillSwitch(ctx context.Context, k engine.KillSwitch, reason string) error {
+	if _, err := k.Target.Key(); err != nil {
+		return err
+	}
+	if !k.On && k.Target.Permanent() {
+		return ErrPermanent
+	}
+	var agent *contracts.AgentID
+	if !k.Target.Agent.IsZero() {
+		agent = &k.Target.Agent
+	}
+	var token *string
+	if !k.Target.Token.IsZero() {
+		token = new(k.Target.Token.String())
+	}
+	return s.InTenant(ctx, func(id contracts.TenantID, q *sqlcgen.Queries) error {
+		// Changes of one tenant wait for each other, so that a later one always gets a
+		// higher outbox ID, which Redis and the runtimes order them by.
+		if _, err := q.LockPolicyState(ctx, id); err != nil {
+			return fmt.Errorf("lock policy state: %w", err)
+		}
+		var changed int64
+		var err error
+		if k.On {
+			changed, err = q.InsertRevocation(ctx, sqlcgen.InsertRevocationParams{TenantID: id, Scope: k.Target.Scope, AgentID: agent, TokenID: token, Reason: reason})
+		} else {
+			changed, err = q.LiftRevocation(ctx, sqlcgen.LiftRevocationParams{TenantID: id, Scope: k.Target.Scope, AgentID: agent})
+		}
+		if err != nil {
+			return fmt.Errorf("save kill-switch: %w", err)
+		}
+		if changed == 0 {
+			return nil
+		}
+		return queue(ctx, q, id, engine.TopicKillSwitch, k)
+	})
+}
+
+func queue(ctx context.Context, q *sqlcgen.Queries, id contracts.TenantID, topic string, change any) error {
+	payload, err := json.Marshal(change)
+	if err != nil {
+		return err
+	}
+	if err := q.InsertOutboxEvent(ctx, sqlcgen.InsertOutboxEventParams{TenantID: id, Topic: topic, Payload: payload}); err != nil {
+		return fmt.Errorf("queue %s change: %w", topic, err)
+	}
+	return nil
 }
 
 // ReconcileReservation ends a call in doubt, once someone has found out whether it
 // happened, and queues the change for Redis. Of several attempts only the first succeeds.
 func (s *Store) ReconcileReservation(ctx context.Context, id contracts.ReservationID, happened bool) error {
-	r := Reconciliation{ID: id, State: contracts.StateReleased}
+	r := engine.Reconciliation{ID: id, State: contracts.StateReleased}
 	if happened {
 		r.State = contracts.StateCommitted
 	}
 	state, err := r.State.MarshalText()
-	if err != nil {
-		return err
-	}
-	event, err := json.Marshal(r)
 	if err != nil {
 		return err
 	}
@@ -268,10 +373,7 @@ func (s *Store) ReconcileReservation(ctx context.Context, id contracts.Reservati
 		if n == 0 {
 			return ErrNotInDoubt
 		}
-		if err := q.InsertOutboxEvent(ctx, sqlcgen.InsertOutboxEventParams{TenantID: tenantID, Topic: TopicReservation, Payload: event}); err != nil {
-			return fmt.Errorf("queue reconciliation: %w", err)
-		}
-		return nil
+		return queue(ctx, q, tenantID, engine.TopicReservation, r)
 	})
 }
 

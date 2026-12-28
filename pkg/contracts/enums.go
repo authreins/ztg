@@ -122,6 +122,24 @@ func (s *ReservationState) UnmarshalText(b []byte) error {
 	return parseEnum(reservationStateNames, s, b)
 }
 
+// ApprovalState is how far a request for approval has got. The zero value is invalid.
+type ApprovalState uint8
+
+const (
+	ApprovalPending ApprovalState = iota + 1
+	ApprovalApproved
+	ApprovalDenied
+	// ApprovalConsumed means the approved call was sent. One approval allows one call.
+	ApprovalConsumed
+	// ApprovalExpired means nobody answered in time, or a kill-switch ended the request.
+	ApprovalExpired
+)
+
+var approvalStateNames = []string{"", "PENDING", "APPROVED", "DENIED", "CONSUMED", "EXPIRED"}
+
+func (s ApprovalState) MarshalText() ([]byte, error)  { return enumText(approvalStateNames, s) }
+func (s *ApprovalState) UnmarshalText(b []byte) error { return parseEnum(approvalStateNames, s, b) }
+
 // enumText and parseEnum treat an empty name as an invalid value.
 func enumText[E ~uint8](names []string, e E) ([]byte, error) {
 	if int(e) >= len(names) || names[e] == "" {

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/authreins/ztg/internal/audit"
+	"github.com/authreins/ztg/internal/engine"
 	"github.com/authreins/ztg/internal/policy"
 	"github.com/authreins/ztg/internal/store/postgres/sqlcgen"
 	"github.com/authreins/ztg/internal/tenant"
@@ -289,13 +290,13 @@ func TestRelay(t *testing.T) {
 	r1, r2 := openRelay(t), openRelay(t)
 	a, ctxA := newTenant(t, s)
 	b, ctxB := newTenant(t, s)
-	drain := func(send func(context.Context, Event) error) {
+	drain := func(send func(context.Context, engine.OutboxEvent) error) {
 		t.Helper()
 		if _, err := r1.Publish(t.Context(), 1000, send); err != nil {
 			t.Fatal(err)
 		}
 	}
-	drain(func(context.Context, Event) error { return nil }) // left over from other tests
+	drain(func(context.Context, engine.OutboxEvent) error { return nil }) // left over from other tests
 	for range 2 {
 		if _, err := publish(ctxA, s, a); err != nil {
 			t.Fatal(err)
@@ -307,7 +308,7 @@ func TestRelay(t *testing.T) {
 
 	// Tenant A's events fail; tenant B's must still get through.
 	boom := errors.New("bus down")
-	n, err := r1.Publish(t.Context(), 10, func(_ context.Context, e Event) error {
+	n, err := r1.Publish(t.Context(), 10, func(_ context.Context, e engine.OutboxEvent) error {
 		if e.TenantID == a {
 			return boom
 		}
@@ -318,10 +319,10 @@ func TestRelay(t *testing.T) {
 	}
 
 	// While one relay holds the first event, another takes only the second.
-	var first, second []Event
-	n, err = r1.Publish(t.Context(), 1, func(ctx context.Context, e Event) error {
+	var first, second []engine.OutboxEvent
+	n, err = r1.Publish(t.Context(), 1, func(ctx context.Context, e engine.OutboxEvent) error {
 		first = append(first, e)
-		_, err := r2.Publish(ctx, 10, func(_ context.Context, e Event) error {
+		_, err := r2.Publish(ctx, 10, func(_ context.Context, e engine.OutboxEvent) error {
 			second = append(second, e)
 			return nil
 		})
@@ -333,10 +334,10 @@ func TestRelay(t *testing.T) {
 	if len(first) != 1 || len(second) != 1 || first[0].ID >= second[0].ID {
 		t.Fatalf("relays sent %+v and %+v, want one each, oldest first", first, second)
 	}
-	if e := first[0]; e.TenantID != a || e.Topic != TopicPolicy || len(e.Payload) == 0 {
+	if e := first[0]; e.TenantID != a || e.Topic != engine.TopicPolicy || len(e.Payload) == 0 {
 		t.Errorf("event = %+v", e)
 	}
-	drain(func(_ context.Context, e Event) error {
+	drain(func(_ context.Context, e engine.OutboxEvent) error {
 		t.Errorf("event %d was sent again", e.ID)
 		return nil
 	})
@@ -346,10 +347,10 @@ func TestRelay(t *testing.T) {
 		t.Fatal(err)
 	}
 	dying, cancel := context.WithCancel(t.Context())
-	if n, err := r1.Publish(dying, 10, func(context.Context, Event) error { cancel(); return nil }); err == nil || n != 0 {
+	if n, err := r1.Publish(dying, 10, func(context.Context, engine.OutboxEvent) error { cancel(); return nil }); err == nil || n != 0 {
 		t.Errorf("Publish of a dying relay = %d, %v, want an error", n, err)
 	}
-	if n, err := r2.Publish(t.Context(), 10, func(context.Context, Event) error { return nil }); err != nil || n != 1 {
+	if n, err := r2.Publish(t.Context(), 10, func(context.Context, engine.OutboxEvent) error { return nil }); err != nil || n != 1 {
 		t.Errorf("Publish after the crash = %d, %v, want the event again", n, err)
 	}
 }

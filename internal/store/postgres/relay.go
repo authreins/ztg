@@ -8,25 +8,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/authreins/ztg/internal/engine"
 	"github.com/authreins/ztg/internal/store/postgres/sqlcgen"
-	"github.com/authreins/ztg/pkg/contracts"
 )
-
-// The topics of outbox events.
-const (
-	TopicPolicy     = "policy"
-	TopicKillSwitch = "killswitch"
-	// TopicReservation carries a Reconciliation.
-	TopicReservation = "reservation"
-)
-
-// Event is one change that the runtimes must hear about.
-type Event struct {
-	ID       int64
-	TenantID contracts.TenantID
-	Topic    string
-	Payload  []byte
-}
 
 // Relay moves outbox events of every tenant to the bus, as the ztg_outbox_relay role.
 type Relay struct{ pool *pgxpool.Pool }
@@ -46,7 +30,7 @@ func (r *Relay) Close() { r.pool.Close() }
 // sent. Events that another relay holds are skipped. An event whose send fails stays in
 // the outbox and does not hold back the others. An event is sent again if the relay
 // stops before it is marked, so send must be safe to repeat.
-func (r *Relay) Publish(ctx context.Context, limit int32, send func(context.Context, Event) error) (int, error) {
+func (r *Relay) Publish(ctx context.Context, limit int32, send func(context.Context, engine.OutboxEvent) error) (int, error) {
 	var sent []int64
 	var failed error
 	err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
@@ -56,7 +40,7 @@ func (r *Relay) Publish(ctx context.Context, limit int32, send func(context.Cont
 			return fmt.Errorf("read outbox: %w", err)
 		}
 		for _, e := range events {
-			if err := send(ctx, Event(e)); err != nil {
+			if err := send(ctx, engine.OutboxEvent(e)); err != nil {
 				failed = errors.Join(failed, fmt.Errorf("publish outbox event %d: %w", e.ID, err))
 				continue
 			}

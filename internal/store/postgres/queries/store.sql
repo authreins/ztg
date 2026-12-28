@@ -58,6 +58,34 @@ ON CONFLICT (tenant_id, id) DO UPDATE SET
 UPDATE quota_reservations SET state = sqlc.arg(state), updated_at = now()
 WHERE tenant_id = $1 AND id = $2 AND state = 'IN_DOUBT';
 
+-- A ticket for an agent that was deleted in the meantime is not needed anymore.
+-- name: InsertTicket :exec
+INSERT INTO hitl_tickets (tenant_id, id, agent_id, connector, tool_name, args_sha256, redacted_args, reservation_id, expires_at)
+SELECT a.tenant_id, sqlc.arg(id), a.id, sqlc.arg(connector), sqlc.arg(tool_name), sqlc.arg(args_sha256), sqlc.arg(redacted_args), sqlc.arg(reservation_id), sqlc.arg(expires_at)
+FROM agents a WHERE a.tenant_id = sqlc.arg(tenant_id) AND a.id = sqlc.arg(agent_id)
+ON CONFLICT DO NOTHING;
+
+-- The runtime can report that a ticket is over, but only a person can approve or deny it.
+-- name: CloseTicket :exec
+UPDATE hitl_tickets SET status = sqlc.arg(status)
+WHERE tenant_id = $1 AND id = $2 AND (status = 'APPROVED' OR status = 'PENDING' AND sqlc.arg(status) = 'EXPIRED');
+
+-- name: DecideTicket :one
+UPDATE hitl_tickets SET status = sqlc.arg(status), decided_by = sqlc.arg(decided_by), decided_at = now()
+WHERE tenant_id = $1 AND id = $2 AND status = 'PENDING' AND expires_at > now()
+RETURNING agent_id, connector, tool_name, args_sha256, reservation_id, expires_at;
+
+-- name: InsertRevocation :execrows
+INSERT INTO revocations (tenant_id, id, scope, agent_id, token_id, reason)
+SELECT sqlc.arg(tenant_id), uuidv7(), sqlc.arg(scope), sqlc.narg(agent_id), sqlc.narg(token_id), sqlc.arg(reason)
+WHERE NOT EXISTS (
+    SELECT 1 FROM revocations r WHERE r.tenant_id = sqlc.arg(tenant_id) AND r.scope = sqlc.arg(scope) AND r.lifted_at IS NULL
+    AND r.agent_id IS NOT DISTINCT FROM sqlc.narg(agent_id) AND r.token_id IS NOT DISTINCT FROM sqlc.narg(token_id));
+
+-- name: LiftRevocation :execrows
+UPDATE revocations SET lifted_at = now()
+WHERE tenant_id = sqlc.arg(tenant_id) AND scope = sqlc.arg(scope) AND agent_id IS NOT DISTINCT FROM sqlc.narg(agent_id) AND lifted_at IS NULL;
+
 -- name: LockUnpublishedEvents :many
 SELECT id, tenant_id, topic, payload FROM outbox_events
 WHERE published_at IS NULL ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED;

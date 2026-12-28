@@ -12,6 +12,64 @@ import (
 	"github.com/authreins/ztg/pkg/contracts"
 )
 
+const closeTicket = `-- name: CloseTicket :exec
+UPDATE hitl_tickets SET status = $3
+WHERE tenant_id = $1 AND id = $2 AND (status = 'APPROVED' OR status = 'PENDING' AND $3 = 'EXPIRED')
+`
+
+type CloseTicketParams struct {
+	TenantID contracts.TenantID
+	ID       contracts.ApprovalID
+	Status   string
+}
+
+// The runtime can report that a ticket is over, but only a person can approve or deny it.
+func (q *Queries) CloseTicket(ctx context.Context, arg CloseTicketParams) error {
+	_, err := q.db.Exec(ctx, closeTicket, arg.TenantID, arg.ID, arg.Status)
+	return err
+}
+
+const decideTicket = `-- name: DecideTicket :one
+UPDATE hitl_tickets SET status = $3, decided_by = $4, decided_at = now()
+WHERE tenant_id = $1 AND id = $2 AND status = 'PENDING' AND expires_at > now()
+RETURNING agent_id, connector, tool_name, args_sha256, reservation_id, expires_at
+`
+
+type DecideTicketParams struct {
+	TenantID  contracts.TenantID
+	ID        contracts.ApprovalID
+	Status    string
+	DecidedBy *contracts.UserID
+}
+
+type DecideTicketRow struct {
+	AgentID       contracts.AgentID
+	Connector     string
+	ToolName      string
+	ArgsSha256    string
+	ReservationID contracts.ReservationID
+	ExpiresAt     time.Time
+}
+
+func (q *Queries) DecideTicket(ctx context.Context, arg DecideTicketParams) (DecideTicketRow, error) {
+	row := q.db.QueryRow(ctx, decideTicket,
+		arg.TenantID,
+		arg.ID,
+		arg.Status,
+		arg.DecidedBy,
+	)
+	var i DecideTicketRow
+	err := row.Scan(
+		&i.AgentID,
+		&i.Connector,
+		&i.ToolName,
+		&i.ArgsSha256,
+		&i.ReservationID,
+		&i.ExpiresAt,
+	)
+	return i, err
+}
+
 const insertAuditHead = `-- name: InsertAuditHead :exec
 INSERT INTO audit_heads (tenant_id) VALUES ($1)
 `
@@ -107,6 +165,36 @@ func (q *Queries) InsertPolicyVersion(ctx context.Context, arg InsertPolicyVersi
 	return err
 }
 
+const insertRevocation = `-- name: InsertRevocation :execrows
+INSERT INTO revocations (tenant_id, id, scope, agent_id, token_id, reason)
+SELECT $1, uuidv7(), $2, $3, $4, $5
+WHERE NOT EXISTS (
+    SELECT 1 FROM revocations r WHERE r.tenant_id = $1 AND r.scope = $2 AND r.lifted_at IS NULL
+    AND r.agent_id IS NOT DISTINCT FROM $3 AND r.token_id IS NOT DISTINCT FROM $4)
+`
+
+type InsertRevocationParams struct {
+	TenantID contracts.TenantID
+	Scope    string
+	AgentID  *contracts.AgentID
+	TokenID  *string
+	Reason   string
+}
+
+func (q *Queries) InsertRevocation(ctx context.Context, arg InsertRevocationParams) (int64, error) {
+	result, err := q.db.Exec(ctx, insertRevocation,
+		arg.TenantID,
+		arg.Scope,
+		arg.AgentID,
+		arg.TokenID,
+		arg.Reason,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const insertTemplateCopy = `-- name: InsertTemplateCopy :exec
 INSERT INTO policy_packs (tenant_id, id, name, source_yaml, template, template_sha256)
 VALUES ($1, $2, $3::text, $4, $3::text, $5::text)
@@ -147,6 +235,60 @@ type InsertTenantParams struct {
 func (q *Queries) InsertTenant(ctx context.Context, arg InsertTenantParams) error {
 	_, err := q.db.Exec(ctx, insertTenant, arg.ID, arg.Slug, arg.Name)
 	return err
+}
+
+const insertTicket = `-- name: InsertTicket :exec
+INSERT INTO hitl_tickets (tenant_id, id, agent_id, connector, tool_name, args_sha256, redacted_args, reservation_id, expires_at)
+SELECT a.tenant_id, $1, a.id, $2, $3, $4, $5, $6, $7
+FROM agents a WHERE a.tenant_id = $8 AND a.id = $9
+ON CONFLICT DO NOTHING
+`
+
+type InsertTicketParams struct {
+	ID            contracts.ApprovalID
+	Connector     string
+	ToolName      string
+	ArgsSha256    string
+	RedactedArgs  []byte
+	ReservationID contracts.ReservationID
+	ExpiresAt     time.Time
+	TenantID      contracts.TenantID
+	AgentID       contracts.AgentID
+}
+
+// A ticket for an agent that was deleted in the meantime is not needed anymore.
+func (q *Queries) InsertTicket(ctx context.Context, arg InsertTicketParams) error {
+	_, err := q.db.Exec(ctx, insertTicket,
+		arg.ID,
+		arg.Connector,
+		arg.ToolName,
+		arg.ArgsSha256,
+		arg.RedactedArgs,
+		arg.ReservationID,
+		arg.ExpiresAt,
+		arg.TenantID,
+		arg.AgentID,
+	)
+	return err
+}
+
+const liftRevocation = `-- name: LiftRevocation :execrows
+UPDATE revocations SET lifted_at = now()
+WHERE tenant_id = $1 AND scope = $2 AND agent_id IS NOT DISTINCT FROM $3 AND lifted_at IS NULL
+`
+
+type LiftRevocationParams struct {
+	TenantID contracts.TenantID
+	Scope    string
+	AgentID  *contracts.AgentID
+}
+
+func (q *Queries) LiftRevocation(ctx context.Context, arg LiftRevocationParams) (int64, error) {
+	result, err := q.db.Exec(ctx, liftRevocation, arg.TenantID, arg.Scope, arg.AgentID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const listAuditLogs = `-- name: ListAuditLogs :many

@@ -20,7 +20,9 @@ type (
 	auditKind       struct{}
 	packKind        struct{}
 	tokenKind       struct{}
+	userKind        struct{}
 	reservationKind struct{}
+	approvalKind    struct{}
 
 	TenantID      = ID[tenantKind]
 	AgentID       = ID[agentKind]
@@ -28,17 +30,22 @@ type (
 	PackID        = ID[packKind]
 	TokenID       = ID[tokenKind]
 	ReservationID = ID[reservationKind]
+	UserID        = ID[userKind]
+	ApprovalID    = ID[approvalKind]
 )
 
 func NewTenantID() TenantID           { return TenantID{uuid.NewV7()} }
 func NewAgentID() AgentID             { return AgentID{uuid.NewV7()} }
+func NewApprovalID() ApprovalID       { return ApprovalID{uuid.NewV7()} }
 func NewAuditID() AuditID             { return AuditID{uuid.NewV7()} }
 func NewPackID() PackID               { return PackID{uuid.NewV7()} }
 func NewReservationID() ReservationID { return ReservationID{uuid.NewV7()} }
 func NewTokenID() TokenID             { return TokenID{uuid.NewV7()} }
+func NewUserID() UserID               { return UserID{uuid.NewV7()} }
 
 func ParseTenantID(s string) (TenantID, error)           { return parseID[tenantKind](s) }
 func ParseAgentID(s string) (AgentID, error)             { return parseID[agentKind](s) }
+func ParseApprovalID(s string) (ApprovalID, error)       { return parseID[approvalKind](s) }
 func ParseAuditID(s string) (AuditID, error)             { return parseID[auditKind](s) }
 func ParseReservationID(s string) (ReservationID, error) { return parseID[reservationKind](s) }
 func ParseTokenID(s string) (TokenID, error)             { return parseID[tokenKind](s) }

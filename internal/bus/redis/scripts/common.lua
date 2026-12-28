@@ -92,7 +92,25 @@ local function finish(id, state)
   redis.call('PEXPIRE', res_key(id), int(SETTLED_TTL))
 end
 
+-- A ticket asks a person to approve a call. The waiting runtime hears of every change.
+local function ticket_key(id) return prefix .. 'hitl_state:' .. id end
+local function call_key(print) return prefix .. 'hitl_call:' .. print end
+
+local function ticket_set(id, state)
+  redis.call('HSET', ticket_key(id), 'state', state)
+  -- A denial also answers identical calls until the ticket expires.
+  if state == 'EXPIRED' or state == 'CONSUMED' then
+    redis.call('DEL', call_key(redis.call('HGET', ticket_key(id), 'print')))
+  end
+  redis.call('PUBLISH', prefix .. 'hitl:' .. id, state)
+end
+
 local function release(id)
+  local ticket = redis.call('HGET', res_key(id), 'ticket')
+  if ticket then
+    local state = redis.call('HGET', ticket_key(ticket), 'state')
+    if state == 'PENDING' or state == 'APPROVED' then ticket_set(ticket, 'EXPIRED') end
+  end
   for key in pairs(buckets_of(id)) do bucket_drop(key, id) end
   finish(id, 'RELEASED')
 end

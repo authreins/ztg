@@ -105,10 +105,10 @@ Any newly discovered upstream MCP tool not yet approved in `ztg.lock.json` is au
 
 ### 5.1 Policy & Kill-Switch Invalidation (Zero DB on Hot Path)
 1. **ACID Outbox:** `ztg-control` increments `tenant_policy_state.active_version` (`SELECT ... FOR UPDATE`), compiles and signs the Ed25519 `PolicyBundle` (including lease TTL), and inserts into `policy_versions` (or `revocations`) + `outbox_events` in one Postgres transaction.
-2. **Distributed Relay:** Every `ztg-control` replica polls `outbox_events` with `FOR UPDATE SKIP LOCKED` and executes a Redis Lua script, touching only `ztg:{tid}:*` keys, that updates `ztg:{tid}:bundle:latest` **only if the new bundle passes the acceptance rule below**. It then issues a separate `XADD ztg:events:policy MAXLEN ~ 10000`, and only after that marks the outbox row published. Keeping the `XADD` out of the script avoids cross-slot Lua errors. If a relay crashes between the two steps, the retry finds `new_version == current_version` and must still `XADD`; consumers ignore duplicates by version.
-3. **Replayable Consumption & Atomic Swap:** Each `ztg-runtime` replica maintains its own `XREAD` cursor, verifies the Ed25519 signature first, applies the acceptance rule below, compiles CEL, and swaps `atomic.Pointer[CompiledBundle]`.
+2. **Distributed Relay:** Every `ztg-control` replica polls `outbox_events` with `FOR UPDATE SKIP LOCKED` and executes a Redis Lua script, touching only `ztg:{tid}:*` keys, that updates `ztg:{tid}:bundle:latest` **only if the new bundle passes the acceptance rule below**. It then issues a separate `XADD ztg:events:policy MAXLEN ~ 10000`, and only after that marks the outbox row published. Keeping the `XADD` out of the script avoids cross-slot Lua errors. If a relay crashes between the two steps, the retry finds `new_version == current_version` and must still `XADD`; consumers ignore duplicates by version. The event names only the tenant; the runtime then reads `ztg:{tid}:bundle:latest`.
+3. **Replayable Consumption & Atomic Swap:** Each `ztg-runtime` replica maintains its own `XREAD` cursor per stream, sets it before it loads the current state, verifies the Ed25519 signature first, applies the acceptance rule below, compiles CEL, and swaps `atomic.Pointer[CompiledBundle]`.
 4. **Anti-Entropy Safety Net:** Every 30s (with jitter), each runtime checks version hashes against Redis / `ztg-control` (`/internal/v1/bundles/versions`) to self-heal after cold boots or Redis flushes.
-5. **Kill-Switch:** Propagated via `ztg:events:killswitch` (< 2ms to runtime RAM) **and** checked inside the atomic Redis Lua quota script (`HEXISTS ztg:{tid}:revoked`) for zero propagation window on financial writes.
+5. **Kill-Switch:** Propagated via `ztg:events:killswitch` (< 2ms to runtime RAM) **and** checked inside the atomic Redis Lua quota script (`HEXISTS ztg:{tid}:revoked`) for zero propagation window on financial writes. Turning it on also releases every reserved call of that target that was not sent yet, and ends its approvals. Changes are ordered by outbox ID, so a late delivery cannot undo a newer one. A revoked token can never be restored.
 6. **Acceptance Rule & Lease Renewal:** the Redis Lua guard and `ztg-runtime` both accept a bundle only if `new.version > cur.version`, or if `new.version == cur.version && new.policy_sha256 == cur.policy_sha256 && new.lease_expires_at > cur.lease_expires_at`.
    * `policy_sha256` covers the policy without its lease times and is copied unchanged on renewal. The signature covers both the hash and the expiry.
    * Redis cannot check Ed25519 signatures, so `ztg-control` verifies the bundle before calling the script, and every runtime verifies it again.
@@ -121,8 +121,10 @@ Any newly discovered upstream MCP tool not yet approved in `ztg.lock.json` is au
 * **Token Claims:** `iss`, `aud` (`ztg-runtime`), `sub` (the console user who delegates), `act.sub` (the agent), `tid`, `jti` (the ID to revoke), `trigger`, `iat`, `exp`, and for a shared bot `human.sub` and `human.groups`. Only EdDSA is accepted, and the URL's tenant and agent must both match. Tokens over 8 KB are refused.
 * **Signed Trigger Claim:** `trigger` (`interactive` | `cron` | `webhook`) is stamped into the signed JWT at mint time—never accepted from self-reported headers or tool arguments.
 * **Untrusted-Read Taint (30m Redis TTL):** Triggering an untrusted read sets a 30-minute taint key in Redis:
-  * `single_owner` / `autonomous`: `ztg:{tid}:taint:agent:{agent_id}`
-  * `shared_bot` (when `human_sub` is present): `ztg:{tid}:taint:agent:{agent_id}:human:{human_sub}` (falling back to `agent_id` if absent)
+  * `single_owner` / `autonomous`: field `agent` of `ztg:{tid}:taint:agent:{agent_id}`
+  * `shared_bot` (when `human_sub` is present): field `human:{human_sub}` of the same key (falling back to field `agent` if absent)
+  * Each agent has one hash, with a field per person and an expiry per field, so clearing it needs no key scan.
+  * If Redis fails or lost its data, the agent counts as tainted.
   * Operators can clear false-positive taint immediately via `/agents` in `ztg-control`.
 
 ### 5.3 Atomic Quota Settlement & Idempotency State Machine
@@ -151,10 +153,13 @@ Quotas execute atomically in Redis Lua (`RESERVED -> COMMITTED | RELEASED | IN_D
   * *(// shortcut: the copy lags Redis by the unread part of the stream. If Redis loses its data, spend in that gap is missing from the restored totals; revisit if Redis runs without AOF.)*
 
 ### 5.4 Cross-Replica HITL Approval Flow
-1. Runtime reserves quota atomically in Redis Lua, persists a `PENDING` HITL ticket (storing `canonical_args_sha256` and full approval TTL, e.g., 15–30m), and subscribes to `ztg:{tid}:hitl:{ticket_id}` (+ 3s fallback poll on `ztg:{tid}:hitl_state:{ticket_id}`).
+1. Runtime reserves the quota and opens a `PENDING` ticket (with the full approval TTL, e.g., 15–30m) in one Redis Lua script, queues an audit event from which `ztg-control` saves the ticket in Postgres, and subscribes to `ztg:{tid}:hitl:{ticket_id}` (+ 3s fallback poll on `ztg:{tid}:hitl_state:{ticket_id}`).
 2. **~45s Synchronous Hold:** While waiting up to ~45 seconds, `ztg-runtime` emits periodic MCP `notifications/progress` heartbeats so responsive approvals complete inline.
 3. **Async Ticket Fallback:** If 45s elapses (or the client disconnects), ZTG returns a structured `PENDING_APPROVAL` payload (`approval_id`, `expires_at`, `retry_after_seconds`) while keeping the ticket `PENDING` and the quota `RESERVED` until approval, explicit Deny, expiry, or Kill-Switch.
 4. **Single-Use Atomic Consumption:** When an operator clicks **Approve** in `ztg-control`, it signs a single-use Ed25519 permit bound to `args_sha256`. On inline resume or agent retry, ZTG matches `(tenant_id, agent_id, tool_name, canonical_args_sha256)` (or explicit `approval_id`), transitions `APPROVED -> CONSUMED` via atomic compare-and-set, **rechecks kill-switch and revocation**, then fetches the secret and dials upstream.
+   * **Answers go through Postgres:** `ztg-control` saves the answer with a compare-and-set and queues it, with the permit, in `outbox_events` (topic `approval`). The runtime verifies the permit, so write access to Redis is not enough to approve a call. The first answer counts.
+   * **Consumed on send:** the `Send` script (§5.3) refuses a call whose ticket is not `APPROVED`, and marks the ticket `CONSUMED` in the same step.
+   * **Same call again:** it joins the open request, with the same reservation. After a denial it stays denied until the request expires.
 
 ### 5.5 Degraded Mode & Audit Queue Failure Semantics
 | Failure Scenario | Read-Only Tools | Mutating Writes & Financial Quotas |

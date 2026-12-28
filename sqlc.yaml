@@ -26,6 +26,22 @@ sql:
             go_type: { import: github.com/authreins/ztg/pkg/contracts, type: Cents, pointer: true }
           - column: quota_reservations.sent_at
             go_type: { import: time, type: Time, pointer: true }
+          - column: hitl_tickets.id
+            go_type: github.com/authreins/ztg/pkg/contracts.ApprovalID
+          - column: hitl_tickets.agent_id
+            go_type: github.com/authreins/ztg/pkg/contracts.AgentID
+          - column: hitl_tickets.reservation_id
+            go_type: github.com/authreins/ztg/pkg/contracts.ReservationID
+          - column: hitl_tickets.decided_by
+            go_type: { import: github.com/authreins/ztg/pkg/contracts, type: UserID, pointer: true }
+          - column: agents.id
+            go_type: github.com/authreins/ztg/pkg/contracts.AgentID
+          - column: revocations.agent_id
+            go_type: { import: github.com/authreins/ztg/pkg/contracts, type: AgentID, pointer: true }
+          - column: revocations.token_id
+            go_type: { type: string, pointer: true }
+          - column: hitl_tickets.expires_at
+            go_type: time.Time
           - column: audit_logs.event_id
             go_type: github.com/authreins/ztg/pkg/contracts.AuditID
           - column: audit_logs.occurred_at
