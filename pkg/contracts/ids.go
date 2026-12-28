@@ -44,6 +44,9 @@ func parseID[kind any](s string) (ID[kind], error) {
 func (id ID[kind]) IsZero() bool   { return id.u == uuid.Nil() }
 func (id ID[kind]) String() string { return id.u.String() }
 
+// Bytes returns the 16 raw bytes, for signing.
+func (id ID[kind]) Bytes() [16]byte { return id.u }
+
 func (id ID[kind]) MarshalText() ([]byte, error) {
 	if id.IsZero() {
 		return nil, fmt.Errorf("%w: not set", ErrInvalidID)
