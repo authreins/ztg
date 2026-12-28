@@ -65,7 +65,9 @@ Strict Chain of Responsibility order:
 * **Several packs on one agent:** the strictest effect wins and every matching quota applies.
 * **`tools/list` visibility:** a tool is hidden if an unconditional `DENY` (empty `when`) matches it, if no `ALLOW` or `REQUIRE_APPROVAL` rule matches it, or if it is not approved in `ztg.lock.json`. A `DENY` that depends on arguments leaves the tool visible.
 * **Rule evaluation errors fail closed:** `when` is evaluated only after the tool and subject match. If it cannot be evaluated, the call is denied with `status: "RULE_EVAL_ERROR"` and `retryable_with_modification: true`, naming the missing field without exposing CEL internals. Rules must guard optional fields with `has(args.field)`. Arguments with duplicate JSON keys are rejected, because an upstream could read them differently.
-* Supports **Shadow Mode** (observe-only logging) and **Enforce Mode** per Agent.
+* Supports **Shadow Mode** (observe-only logging) and **Enforce Mode** per Agent. Shadow Mode records what the rules, quotas, approvals and duplicate checks would have done, and lets the call through. A kill-switch, a missing policy, and a write that cannot be tracked or audited still stop it.
+* **What the agent sees:** `status` is one of `POLICY_DENIED`, `RULE_EVAL_ERROR`, `POLICY_UNAVAILABLE`, `AGENT_REVOKED`, `QUOTA_EXCEEDED`, `PENDING_APPROVAL`, `APPROVAL_DENIED`, `APPROVAL_EXPIRED`, `IN_DOUBT_CONFLICT`, `CALL_IN_PROGRESS`, `COORD_UNAVAILABLE`, `COORD_UNINITIALIZED`, `AUDIT_UNAVAILABLE`, `CANCELED` or `INTERNAL_ERROR`. Internal error texts go only to the log.
+* **Order around the call:** after the last checks in Redis (`Send`, §5.3), the audit event is queued, the taint is set if the answer is untrusted, and only then is the upstream dialed. A second audit event records the outcome of a tracked call.
 * All policy denials return a valid MCP JSON-RPC response (`isError: true`) containing a structured `GracefulDenyPayload` (`status`, `audit_id`, `retryable_with_modification`, `violations`) so clients like Claude Code, Hermes, and n8n self-correct or halt cleanly without crashing.
 
 ---
@@ -151,6 +153,8 @@ Quotas execute atomically in Redis Lua (`RESERVED -> COMMITTED | RELEASED | IN_D
 * **Identical Calls at the Same Time:** while a write is being sent, an identical one from the same agent is refused. Otherwise a crash halfway through the first could end in paying twice. Once the first is settled, the same call may be made again.
 * **Durable Copy (`quota_reservations`, M2):** a Postgres table under `FORCE ROW LEVEL SECURITY` holds every reservation, so spend and `IN_DOUBT` calls survive a Redis loss. `ztg-runtime` never writes it: the `ztg:audit:stream` worker in `ztg-control` upserts it in the same transaction as the `audit_logs` row. Reconciliation moves `IN_DOUBT -> COMMITTED | RELEASED` by compare-and-set and queues the change for Redis in `outbox_events` in the same transaction. Events may arrive late or out of order: a `COMMITTED` always wins, because it proves that the call happened, and nothing else changes a settled row.
   * *(// shortcut: the copy lags Redis by the unread part of the stream. If Redis loses its data, spend in that gap is missing from the restored totals; revisit if Redis runs without AOF.)*
+* **An agent that hangs up:** a write that is on its way is not cut off, because its outcome would be in doubt. It runs to its own timeout and is settled. A write that has not been sent is released.
+* **Giving up on a call:** a runtime may release a reservation only while the call is unsent. Another replica may have picked up the same approval and sent it.
 
 ### 5.4 Cross-Replica HITL Approval Flow
 1. Runtime reserves the quota and opens a `PENDING` ticket (with the full approval TTL, e.g., 15–30m) in one Redis Lua script, queues an audit event from which `ztg-control` saves the ticket in Postgres, and subscribes to `ztg:{tid}:hitl:{ticket_id}` (+ 3s fallback poll on `ztg:{tid}:hitl_state:{ticket_id}`).
@@ -159,6 +163,7 @@ Quotas execute atomically in Redis Lua (`RESERVED -> COMMITTED | RELEASED | IN_D
 4. **Single-Use Atomic Consumption:** When an operator clicks **Approve** in `ztg-control`, it signs a single-use Ed25519 permit bound to `args_sha256`. On inline resume or agent retry, ZTG matches `(tenant_id, agent_id, tool_name, canonical_args_sha256)` (or explicit `approval_id`), transitions `APPROVED -> CONSUMED` via atomic compare-and-set, **rechecks kill-switch and revocation**, then fetches the secret and dials upstream.
    * **Answers go through Postgres:** `ztg-control` saves the answer with a compare-and-set and queues it, with the permit, in `outbox_events` (topic `approval`). The runtime verifies the permit, so write access to Redis is not enough to approve a call. The first answer counts.
    * **Consumed on send:** the `Send` script (§5.3) refuses a call whose ticket is not `APPROVED`, and marks the ticket `CONSUMED` in the same step.
+   * **Rules are checked again after the wait:** an approval does not override a kill-switch, a new `DENY` or a new cap.
    * **Same call again:** it joins the open request, with the same reservation. After a denial it stays denied until the request expires.
 
 ### 5.5 Degraded Mode & Audit Queue Failure Semantics
@@ -166,7 +171,7 @@ Quotas execute atomically in Redis Lua (`RESERVED -> COMMITTED | RELEASED | IN_D
 | :--- | :--- | :--- |
 | **Redis Unreachable** | Serve from RAM up to the signed Bundle Lease TTL (fallback HTTP poll to `ztg-control`) and fail closed once the lease expires. The agent is treated as tainted. A call-count limit does not block the read, which is logged as `degraded_rate_limit_untracked`. | **Fail Closed (`COORD_UNAVAILABLE`)**, including any read with a money cap. |
 | **Redis Lost Its Data** (`ztg:{tid}:coord:ready` missing) | Keep enforcing the revocations held in RAM. On a cold boot, load them from `ztg-control`. | **Fail Closed (`COORD_UNINITIALIZED`).** |
-| **Audit Queue (`XADD`) Failure** | Allow execution; emit loud structured error log (`audit_dropped_read`) + increment dropped-audit metric on runtime heartbeat. *(// shortcut: no fallback in-memory ring buffer yet)* | **Fail Closed (`AUDIT_UNAVAILABLE`).** |
+| **Audit Queue (`XADD`) Failure** | Allow execution; emit loud structured error log (`audit_dropped`) + increment dropped-audit metric on runtime heartbeat. *(// shortcut: no fallback in-memory ring buffer yet)* | **Fail Closed (`AUDIT_UNAVAILABLE`).** |
 
 * **Recovery marker:** every write and quota script first checks `EXISTS ztg:{tid}:coord:ready`. `ztg-control` sets it only after restoring that tenant's active revocations, rolling-window spend and active `IN_DOUBT` reservations from Postgres (`revocations` and `quota_reservations`). It is one key per tenant, not a global one, so no script mixes tenant and global keys.
 

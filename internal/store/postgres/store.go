@@ -245,7 +245,7 @@ func upsertReservation(ctx context.Context, q *sqlcgen.Queries, e contracts.Audi
 		}
 	}
 	return q.UpsertReservation(ctx, sqlcgen.UpsertReservationParams{
-		TenantID: e.TenantID, ID: r.ID, AuditID: r.AuditID, AgentID: e.AgentID, Connector: r.Connector, ToolName: e.Tool,
+		TenantID: e.TenantID, ID: r.ID, AuditID: r.AuditID, AgentID: e.AgentID, Connector: e.Connector, ToolName: e.Tool,
 		ArgsSha256: e.ArgsSHA256, IsWrite: r.Write, AmountCents: r.Amount, Currency: r.Currency, Quotas: quotas, State: string(state), SentAt: r.SentAt,
 	})
 }
@@ -257,7 +257,7 @@ func saveTicket(ctx context.Context, q *sqlcgen.Queries, e contracts.AuditEvent)
 			return errors.New("an approval needs a reservation")
 		}
 		return q.InsertTicket(ctx, sqlcgen.InsertTicketParams{
-			TenantID: e.TenantID, ID: e.Approval.ID, AgentID: e.AgentID, Connector: e.Reservation.Connector, ToolName: e.Tool,
+			TenantID: e.TenantID, ID: e.Approval.ID, AgentID: e.AgentID, Connector: e.Connector, ToolName: e.Tool,
 			ArgsSha256: e.ArgsSHA256, RedactedArgs: e.RedactedArgs, ReservationID: e.Reservation.ID, ExpiresAt: e.Approval.ExpiresAt,
 		})
 	case contracts.ApprovalConsumed, contracts.ApprovalExpired:

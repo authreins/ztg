@@ -59,12 +59,15 @@ func (t Target) Key() (string, error) {
 	case t.Scope == scopeTenant && t.Agent.IsZero() && t.Token.IsZero():
 		return scopeTenant, nil
 	case t.Scope == scopeAgent && !t.Agent.IsZero() && t.Token.IsZero():
-		return "agent:" + t.Agent.String(), nil
+		return agentKey(t.Agent), nil
 	case t.Scope == scopeToken && !t.Agent.IsZero() && !t.Token.IsZero():
-		return "token:" + t.Token.String(), nil
+		return tokenKey(t.Token), nil
 	}
 	return "", errors.New("kill-switch target is incomplete")
 }
+
+func agentKey(id contracts.AgentID) string { return "agent:" + id.String() }
+func tokenKey(id contracts.TokenID) string { return "token:" + id.String() }
 
 // Permanent is true if the switch cannot be turned back on.
 func (t Target) Permanent() bool { return t.Scope == scopeToken }

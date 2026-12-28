@@ -49,6 +49,8 @@ type Bus struct {
 	poll, auditRetry time.Duration
 }
 
+var _ engine.Bus = (*Bus)(nil)
+
 func NewBus(rdb goredis.UniversalClient) *Bus {
 	return &Bus{rdb: rdb, poll: approvalPoll, auditRetry: auditRetry}
 }
@@ -75,6 +77,7 @@ type args struct {
 	Timeout   int64      `json:"timeout,omitempty"`
 	To        string     `json:"to,omitempty"`
 	Reconcile bool       `json:"reconcile"`
+	Unsent    bool       `json:"unsent"`
 	Target    string     `json:"target,omitempty"`
 	On        bool       `json:"on"`
 	Version   int64      `json:"version,omitempty"`

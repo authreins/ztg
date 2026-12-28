@@ -156,6 +156,10 @@ func (op *Operation) check(kind string) error {
 	return nil
 }
 
+// RetrySafe reports whether a call whose outcome is in doubt may be sent again. A connector
+// without a profile (nil) is not.
+func (p *Profile) RetrySafe() bool { return p != nil && p.Idempotency.RetrySafe }
+
 // Operation returns what the profile says about a tool. A tool it does not list, and any
 // tool of a connector without a profile (nil), is an untrusted write that nothing else is
 // known about.

@@ -381,7 +381,7 @@ func TestReservations(t *testing.T) {
 			id, ctx := newTenant(t, s)
 			amount := contracts.Cents(1<<52 - 1)
 			r := contracts.Reservation{
-				ID: contracts.NewReservationID(), AuditID: contracts.NewAuditID(), Connector: "stripe-api", Write: true, Amount: &amount, Currency: "USD",
+				ID: contracts.NewReservationID(), AuditID: contracts.NewAuditID(), Write: true, Amount: &amount, Currency: "USD",
 			}
 			agent := contracts.NewAgentID()
 			for i, state := range tt.states {
@@ -391,7 +391,7 @@ func TestReservations(t *testing.T) {
 				}
 				r.Quotas = map[string]int64{"org:all": 86400, "agent:" + string(rune('a'+i)): 60}
 				e := contracts.AuditEvent{
-					ID: contracts.NewAuditID(), TenantID: id, AgentID: agent, Trigger: contracts.TriggerCron, Tool: "refund",
+					ID: contracts.NewAuditID(), TenantID: id, AgentID: agent, Trigger: contracts.TriggerCron, Connector: "stripe-api", Tool: "refund",
 					ArgsSHA256: "00000000000000000000000000000000000000000000000000000000000000ab", OccurredAt: now, Reservation: &r,
 				}
 				for range 2 {

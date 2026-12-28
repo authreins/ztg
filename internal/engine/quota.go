@@ -86,6 +86,8 @@ type Reserved struct {
 	// repeat of an earlier one and must use that one's idempotency key.
 	ID    contracts.ReservationID
 	Retry bool
+	// AuditID is the event of the call that first reserved it.
+	AuditID contracts.AuditID
 	// Approval is set if the call waits for a person. An identical call that already
 	// waits is joined, so ID and Approval.ID may be those of the earlier one.
 	Approval *contracts.Approval

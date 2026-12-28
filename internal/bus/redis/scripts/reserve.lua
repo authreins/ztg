@@ -3,10 +3,11 @@ if revoked() then return { 'REVOKED' } end
 
 -- The reply for a reservation, with its ticket if it waits for approval.
 local function held(id)
-  local ticket = redis.call('HGET', res_key(id), 'ticket')
-  if not ticket then return { 'OK', id } end
+  local r = redis.call('HMGET', res_key(id), 'audit', 'ticket')
+  local audit, ticket = r[1], r[2]
+  if not ticket then return { 'OK', id, audit } end
   local t = redis.call('HMGET', ticket_key(ticket), 'state', 'deadline')
-  return { t[1] == 'DENIED' and 'DENIED' or 'HELD', id, ticket, t[1], t[2] }
+  return { t[1] == 'DENIED' and 'DENIED' or 'HELD', id, audit, ticket, t[1], t[2] }
 end
 
 -- The client library may send a script again if the reply got lost.
@@ -24,7 +25,7 @@ if a.write then
     local full = buckets_add(doubt.id, int(now), a.hold)
     if #full > 0 then return { 'FULL', unpack(full) } end
     buckets_remember(doubt.id)
-    return { 'RETRY', doubt.id }
+    return { 'RETRY', doubt.id, doubt.audit }
   end
 end
 

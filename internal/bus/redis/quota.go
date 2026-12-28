@@ -79,26 +79,36 @@ func (b *Bus) Reserve(ctx context.Context, r engine.ReserveRequest) (engine.Rese
 		return engine.Reserved{}, err
 	}
 	switch {
-	case len(reply) == 5 && (reply[0] == "HELD" || reply[0] == "DENIED"):
-		id, err := contracts.ParseReservationID(reply[1])
-		if err != nil {
-			return engine.Reserved{}, err
-		}
-		approval, err := parseApproval(reply[2], reply[3], reply[4])
-		if err != nil {
-			return engine.Reserved{}, err
-		}
-		if reply[0] == "DENIED" {
-			return engine.Reserved{}, &engine.DeniedError{Approval: approval}
-		}
-		return engine.Reserved{ID: id, Approval: &approval}, nil
-	case len(reply) == 2 && (reply[0] == "OK" || reply[0] == "RETRY"):
-		id, err := contracts.ParseReservationID(reply[1])
-		return engine.Reserved{ID: id, Retry: reply[0] == "RETRY"}, err
+	case len(reply) == 3 && (reply[0] == "OK" || reply[0] == "RETRY"), len(reply) == 6 && (reply[0] == "HELD" || reply[0] == "DENIED"):
+		return parseReserved(reply)
 	case len(reply) > 1 && reply[0] == "FULL":
 		return engine.Reserved{}, &engine.QuotaError{RuleIDs: reply[1:]}
 	}
 	return engine.Reserved{}, refusal(reply)
+}
+
+func parseReserved(reply []string) (engine.Reserved, error) {
+	id, err := contracts.ParseReservationID(reply[1])
+	if err != nil {
+		return engine.Reserved{}, err
+	}
+	auditID, err := contracts.ParseAuditID(reply[2])
+	if err != nil {
+		return engine.Reserved{}, err
+	}
+	r := engine.Reserved{ID: id, AuditID: auditID, Retry: reply[0] == "RETRY"}
+	if len(reply) == 3 {
+		return r, nil
+	}
+	approval, err := parseApproval(reply[3], reply[4], reply[5])
+	if err != nil {
+		return engine.Reserved{}, err
+	}
+	if reply[0] == "DENIED" {
+		return engine.Reserved{}, &engine.DeniedError{Approval: approval}
+	}
+	r.Approval = &approval
+	return r, nil
 }
 
 // Send marks a reservation as sent. The call may go out only if this succeeds, and then
@@ -122,7 +132,13 @@ func (b *Bus) Send(ctx context.Context, r engine.SendRequest) error {
 // Settle records how a call ended and returns the state that the reservation is now in.
 // That is still in doubt when a retry of a call in doubt is refused.
 func (b *Bus) Settle(ctx context.Context, tenant contracts.TenantID, id contracts.ReservationID, to contracts.ReservationState) (contracts.ReservationState, error) {
-	return b.settle(ctx, tenant, id, to, false)
+	return b.settle(ctx, tenant, id, to, args{})
+}
+
+// Cancel releases a call that was not sent. If it was, such as by another runtime that picked
+// up the same approval, Cancel changes nothing. It returns the state either way.
+func (b *Bus) Cancel(ctx context.Context, tenant contracts.TenantID, id contracts.ReservationID) (contracts.ReservationState, error) {
+	return b.settle(ctx, tenant, id, contracts.StateReleased, args{Unsent: true})
 }
 
 // Reconcile ends a call in doubt, once someone has found out whether it happened.
@@ -131,11 +147,11 @@ func (b *Bus) Reconcile(ctx context.Context, tenant contracts.TenantID, id contr
 	if happened {
 		to = contracts.StateCommitted
 	}
-	_, err := b.settle(ctx, tenant, id, to, true)
+	_, err := b.settle(ctx, tenant, id, to, args{Reconcile: true})
 	return err
 }
 
-func (b *Bus) settle(ctx context.Context, tenant contracts.TenantID, id contracts.ReservationID, to contracts.ReservationState, reconcile bool) (contracts.ReservationState, error) {
+func (b *Bus) settle(ctx context.Context, tenant contracts.TenantID, id contracts.ReservationID, to contracts.ReservationState, a args) (contracts.ReservationState, error) {
 	name, err := to.MarshalText()
 	if err != nil {
 		return 0, err
@@ -143,7 +159,8 @@ func (b *Bus) settle(ctx context.Context, tenant contracts.TenantID, id contract
 	if to == contracts.StateReserved {
 		return 0, errors.New("a reservation cannot be settled as reserved")
 	}
-	reply, err := b.run(ctx, settleScript, tenant, args{ID: id.String(), To: string(name), Reconcile: reconcile})
+	a.ID, a.To = id.String(), string(name)
+	reply, err := b.run(ctx, settleScript, tenant, a)
 	if err != nil {
 		return 0, err
 	}

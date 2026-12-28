@@ -52,9 +52,9 @@ func newApprovalTenant(t *testing.T) *approvalTenant {
 func (a *approvalTenant) ask(expires time.Duration) contracts.AuditEvent {
 	id := contracts.NewAuditID()
 	return contracts.AuditEvent{
-		ID: id, TenantID: a.id, AgentID: a.agent, Trigger: contracts.TriggerCron, Tool: "refund", ArgsSHA256: sha, OccurredAt: now,
+		ID: id, TenantID: a.id, AgentID: a.agent, Trigger: contracts.TriggerCron, Connector: "stripe-api", Tool: "refund", ArgsSHA256: sha, OccurredAt: now,
 		RedactedArgs: json.RawMessage(`{"amount":5}`),
-		Reservation:  &contracts.Reservation{ID: contracts.NewReservationID(), AuditID: id, Connector: "stripe-api", State: contracts.StateReserved},
+		Reservation:  &contracts.Reservation{ID: contracts.NewReservationID(), AuditID: id, State: contracts.StateReserved},
 		Approval:     &contracts.Approval{ID: contracts.NewApprovalID(), State: contracts.ApprovalPending, ExpiresAt: time.Now().Add(expires).UTC().Truncate(time.Millisecond)},
 	}
 }

@@ -13,6 +13,7 @@ type AuditEvent struct {
 	AgentID       AgentID         `json:"agent_id"`
 	HumanSub      string          `json:"human_sub,omitempty"`
 	Trigger       Trigger         `json:"trigger"`
+	Connector     string          `json:"connector,omitempty"`
 	Tool          string          `json:"tool"`
 	ArgsSHA256    string          `json:"args_sha256"`
 	RedactedArgs  json.RawMessage `json:"redacted_args,omitempty"`
@@ -35,17 +36,16 @@ type Approval struct {
 	ExpiresAt time.Time     `json:"expires_at"`
 }
 
-// Reservation is the budget that one call holds. Its agent, tool and arguments are those
-// of the event that carries it.
+// Reservation is the budget that one call holds. Its agent, connector, tool and arguments
+// are those of the event that carries it.
 type Reservation struct {
 	ID ReservationID `json:"id"`
 	// AuditID is the event of the decision that reserved it.
-	AuditID   AuditID          `json:"audit_id"`
-	Connector string           `json:"connector"`
-	Write     bool             `json:"write"`
-	State     ReservationState `json:"state"`
-	Amount    *Cents           `json:"amount_cents,omitempty"`
-	Currency  string           `json:"currency,omitempty"`
+	AuditID  AuditID          `json:"audit_id"`
+	Write    bool             `json:"write"`
+	State    ReservationState `json:"state"`
+	Amount   *Cents           `json:"amount_cents,omitempty"`
+	Currency string           `json:"currency,omitempty"`
 	// Quotas maps "agent:<rule>" or "org:<rule>" to that quota's window in seconds.
 	Quotas map[string]int64 `json:"quotas,omitempty"`
 	// SentAt is when the call was last sent, and nil if it was not.

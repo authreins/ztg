@@ -4,6 +4,8 @@
 local r = redis.call('HMGET', res_key(a.id), 'state', 'sent')
 local state, sent = r[1], r[2]
 
+if a.unsent and sent then return { 'OK', state } end
+
 if a.reconcile then
   if state ~= 'IN_DOUBT' then return { 'NOT_RESERVED' } end
 elseif state == 'RESERVED' then

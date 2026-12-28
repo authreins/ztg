@@ -384,7 +384,7 @@ func TestRetryInDoubt(t *testing.T) {
 				return
 			}
 			// The same reservation, so the same key, and no second charge to the quota.
-			if err != nil || got != (engine.Reserved{ID: id, Retry: true}) {
+			if err != nil || got.ID != id || !got.Retry || got.AuditID.IsZero() || got.AuditID == r.AuditID {
 				t.Fatalf("Reserve = %+v, %v, want a retry of %s", got, err, id)
 			}
 			f.reserve(f.request("other", 50, quota))

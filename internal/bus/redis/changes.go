@@ -137,6 +137,30 @@ func (b *Bus) SetKillSwitch(ctx context.Context, tenant contracts.TenantID, k en
 	return released, b.announce(ctx, KillSwitchStream, tenant, "change", string(data), "version", strconv.FormatInt(version, 10))
 }
 
+// KillSwitches returns all of a tenant's switches, for engine.Revocations.Load. It fails if
+// Redis has lost the tenant's data.
+func (b *Bus) KillSwitches(ctx context.Context, tenant contracts.TenantID) (map[string]engine.Switch, error) {
+	pipe := b.rdb.TxPipeline()
+	ready := pipe.Exists(ctx, tenantPrefix(tenant)+"coord:ready")
+	on := pipe.HGetAll(ctx, tenantPrefix(tenant)+"revoked")
+	versions := pipe.HGetAll(ctx, tenantPrefix(tenant)+"revoked:version")
+	if _, err := pipe.Exec(ctx); err != nil {
+		return nil, unavailable(err)
+	}
+	if ready.Val() == 0 {
+		return nil, engine.ErrCoordUninitialized
+	}
+	switches := map[string]engine.Switch{}
+	for target, text := range versions.Val() {
+		version, err := strconv.ParseInt(text, 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("kill-switch %s: %w", target, err)
+		}
+		switches[target] = engine.Switch{On: on.Val()[target] != "", Version: version}
+	}
+	return switches, nil
+}
+
 func (b *Bus) announce(ctx context.Context, stream string, tenant contracts.TenantID, fields ...string) error {
 	if tenant.IsZero() {
 		return errors.New("a tenant is required")

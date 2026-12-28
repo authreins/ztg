@@ -96,9 +96,10 @@ type Compiled struct {
 }
 
 type agentPolicy struct {
-	mode   contracts.Mode
-	rules  []rule
-	quotas []quota
+	callerMode contracts.CallerMode
+	mode       contracts.Mode
+	rules      []rule
+	quotas     []quota
 }
 
 type rule struct {
@@ -166,7 +167,7 @@ func compileAgent(env *cel.Env, a contracts.AgentPolicy, conditions map[string]*
 		return cond, nil
 	}
 
-	p := &agentPolicy{mode: a.Mode}
+	p := &agentPolicy{callerMode: a.CallerMode, mode: a.Mode}
 	for _, r := range a.Rules {
 		cond, err := compile(r.ID, r.Match)
 		if err != nil {
@@ -188,6 +189,14 @@ func compileAgent(env *cel.Env, a contracts.AgentPolicy, conditions map[string]*
 }
 
 func (c *Compiled) Version() int64 { return c.version }
+
+// CallerMode returns who stands behind an agent, or zero if the policy does not know it.
+func (c *Compiled) CallerMode(agent contracts.AgentID) contracts.CallerMode {
+	if a := c.agents[agent]; a != nil {
+		return a.callerMode
+	}
+	return 0
+}
 
 func matches(m contracts.Match, connector, tool string, groups []string) bool {
 	return (m.Connector == "" || m.Connector == connector) &&
