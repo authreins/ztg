@@ -141,6 +141,11 @@ Quotas execute atomically in Redis Lua (`RESERVED -> COMMITTED | RELEASED | IN_D
 | **Audit Queue (`XADD`) Failure** | Allow execution; emit loud structured error log (`audit_dropped_read`) + increment dropped-audit metric on runtime heartbeat. *(// shortcut: no fallback in-memory ring buffer yet)* | **Fail Closed (`AUDIT_UNAVAILABLE`).** |
 
 ### 5.6 Multi-Tenancy, Security & Tamper-Evident Audit
+* **Tenancy Model:** every row, key, token and bundle carries a tenant ID, even when there is only one tenant.
+  * **Default (local login):** one tenant with the slug `default`, created by `ztg-control` on first startup (safe when several replicas start at once). The console does not mention tenants.
+  * **Multi-tenant:** a different `ext.AuthProvider` maps each signed-in user's organization to a tenant. It is enabled only in code, through `ControlHooks` and `RuntimeHooks`, never by an environment variable. Tenants share the control plane, runtime plane, Postgres and Redis, and are isolated by the rules below.
+* **Identity vs. Authority:** an `ext.AuthProvider` only answers who the user is and which organization they belong to. ZTG stores the role (`admin`, `approver`, `viewer`) and issues its own tenant and user IDs; the provider's IDs are kept only as links. Agent tokens and approvals never depend on the provider.
+* **Shared-Deployment Safeguards:** in multi-tenant mode, `ztg-control` and `ztg-runtime` refuse to start if `LocalEnvResolver` or `ALLOW_PRIVATE_UPSTREAMS=true` is enabled. Otherwise a tenant could read the server's own secrets or reach its private network. Each runtime also caps every tenant's concurrent calls and held approvals, so one tenant cannot starve the others.
 * **PostgreSQL 18 RLS:** Every tenant-scoped table enforces `FORCE ROW LEVEL SECURITY` using `current_setting('app.current_tenant_id', true)::uuid`. Every DB transaction runs `SET LOCAL app.current_tenant_id = $1` under the non-superuser role `ztg_app` (safe with PgBouncer transaction pooling).
 * **Cross-Tenant Database Access (only two exceptions):**
   * `ztg_outbox_relay`, a non-superuser role with `SELECT` and `UPDATE (published_at)` on `outbox_events` only, through an RLS policy scoped to that role and table.
@@ -157,7 +162,7 @@ Quotas execute atomically in Redis Lua (`RESERVED -> COMMITTED | RELEASED | IN_D
 ## 6. Tech Stack & Version Pins
 * **Backend:** Go 1.27+, `github.com/go-chi/chi/v5` (`>= v5.5.0`) + `net/http`, `github.com/modelcontextprotocol/go-sdk` (`>= v1.9.1`, stateless `2026-07-28` Streamable HTTP), `cel.dev/cel-go/cel`, `go.yaml.in/yaml/v3` (`KnownFields(true)`), `github.com/jackc/pgx/v5` + `sqlc`, `github.com/redis/go-redis/v9`, `crypto/ed25519` + `github.com/golang-jwt/jwt/v5`.
 * **Infrastructure:** PostgreSQL 18, Redis 8.
-* **Console (`apps/web`):** Next.js 16 (App Router), TypeScript strict, Tailwind CSS v4, shadcn/ui, SSE live client (`GET /api/v1/stream/live`), dual auth (`NEXT_PUBLIC_AUTH_MODE=local | clerk`) with independent verification inside `ztg-control`.
+* **Console (`apps/web`):** Next.js 16 (App Router), TypeScript strict, Tailwind CSS v4, shadcn/ui, SSE live client (`GET /api/v1/stream/live`), local login with every session verified inside `ztg-control`.
 
 ---
 
