@@ -21,6 +21,7 @@ quotas:
   - {id: medium, category: hitl_escalation, effect: REQUIRE_APPROVAL, tools: [refund], when: 'call.amount_cents > 5000 && (call.currency in ["usd", "eur"] || !has(args.note))'}
   - {id: read, category: access_surface, effect: ALLOW, tools: [list, export, void]}
   - {id: odd, category: access_surface, effect: ALLOW, tools: [odd], when: args.name.startsWith("a")}
+  - {id: outside, category: access_surface, effect: DENY, tools: [outside], when: '!(call.symbol in ["A", "B"])'}
   - {id: presence, category: access_surface, effect: ALLOW, tools: [presence], when: has(args.x) == false}
   - {id: pay, category: access_surface, effect: ALLOW, tools: [payout], groups: [finance, ops]}
 quotas:
@@ -48,6 +49,7 @@ quotas:
 		Blocked: []string{
 			`every tool on any connector, if the trigger is "cron" and the action class is not "read"`,
 			`export on any connector`,
+			`outside on stripe, if the symbol is not one of "A", "B"`,
 		},
 		Limits: []string{
 			`every tool on any connector: at most 100 calls every 1 hour, shared by all agents`,

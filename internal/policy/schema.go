@@ -132,26 +132,34 @@ func parseTightening(data []byte) (*Document, error) {
 	return d, nil
 }
 
-func decode(data []byte) (*Document, error) {
+// decodeStrict reads one YAML document into v. It refuses unknown fields and blanks.
+func decodeStrict(data []byte, v any) error {
 	if len(data) > maxDocumentBytes {
-		return nil, fmt.Errorf("document is larger than %d bytes", maxDocumentBytes)
+		return fmt.Errorf("document is larger than %d bytes", maxDocumentBytes)
 	}
 	var root yaml.Node
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	if err := dec.Decode(&root); err != nil {
-		return nil, fmt.Errorf("invalid policy YAML: %w", err)
+		return fmt.Errorf("invalid YAML: %w", err)
 	}
 	if err := dec.Decode(new(yaml.Node)); !errors.Is(err, io.EOF) {
-		return nil, errors.New("expected a single YAML document")
+		return errors.New("expected a single YAML document")
 	}
 	if err := rejectBlanks(&root); err != nil {
-		return nil, err
+		return err
 	}
-	var d Document
 	dec = yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
-	if err := dec.Decode(&d); err != nil {
-		return nil, fmt.Errorf("invalid policy YAML: %w", err)
+	if err := dec.Decode(v); err != nil {
+		return fmt.Errorf("invalid YAML: %w", err)
+	}
+	return nil
+}
+
+func decode(data []byte) (*Document, error) {
+	var d Document
+	if err := decodeStrict(data, &d); err != nil {
+		return nil, err
 	}
 	if d.Version != 1 {
 		return nil, fmt.Errorf("unsupported version %d, want 1", d.Version)

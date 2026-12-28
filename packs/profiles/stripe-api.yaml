@@ -1,0 +1,21 @@
+# Stripe's REST API, https://api.stripe.com. Refund fields and idempotency are from
+# https://docs.stripe.com/api/refunds/create and https://docs.stripe.com/idempotency.
+version: 1
+name: stripe-api
+kind: openapi
+idempotency: {strategy: header, name: Idempotency-Key, retry_safe: true}
+operations:
+  - {tool: list_invoices, method: GET, path: /v1/invoices, action_class: read}
+  - {tool: get_invoice, method: GET, path: "/v1/invoices/{invoice}", action_class: read}
+  - {tool: list_refunds, method: GET, path: /v1/refunds, action_class: read}
+  - {tool: get_refund, method: GET, path: "/v1/refunds/{refund}", action_class: read}
+  # Stripe lets a refund leave out its amount and currency. The size is then unknown, so
+  # both count as missing.
+  - tool: create_refund
+    method: POST
+    path: /v1/refunds
+    action_class: write
+    amount: {minor_units: amount}
+    currency: {field: currency}
+  - {tool: create_payment_link, method: POST, path: /v1/payment_links, action_class: write}
+  - {tool: create_payout, method: POST, path: /v1/payouts, action_class: write, amount: {minor_units: amount}, currency: {field: currency}}

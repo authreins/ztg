@@ -1,0 +1,86 @@
+# Small limit orders in plain stocks. Name your connector "alpaca".
+version: 1
+name: alpaca-defensive
+connector: alpaca
+rules:
+  - id: reads
+    category: access_surface
+    effect: ALLOW
+    tools: [get_account, list_positions, get_position, list_orders, get_order]
+  - id: orders
+    category: access_surface
+    effect: ALLOW
+    tools: [create_order, cancel_order]
+  - id: no-bulk-changes
+    category: access_surface
+    effect: DENY
+    tools: [replace_order, cancel_all_orders, close_all_positions]
+    reason: cancel the order and place a new one instead
+  - id: order-fields
+    category: parameter_guard
+    effect: DENY
+    tools: [create_order]
+    when: '!args.all(k, k in ["symbol", "qty", "side", "type", "time_in_force", "limit_price", "extended_hours"])'
+    reason: only symbol, qty, side, type, time_in_force, limit_price and extended_hours are allowed; ZTG sets client_order_id
+  - id: order-side
+    category: parameter_guard
+    effect: DENY
+    tools: [create_order]
+    when: '!(args.side in ["buy", "sell"])'
+    reason: side must be buy or sell
+  - id: limit-orders-only
+    category: parameter_guard
+    effect: DENY
+    tools: [create_order]
+    when: call.order_type != "limit"
+    reason: only limit orders are allowed
+  # Not a complete list: new funds launch all the time.
+  - id: no-leveraged-funds
+    category: parameter_guard
+    effect: DENY
+    tools: [create_order]
+    when: >-
+      call.symbol in ["TQQQ", "SQQQ", "QLD", "QID", "UPRO", "SPXU", "SPXL", "SPXS", "SSO", "SDS", "UDOW", "SDOW",
+      "TNA", "TZA", "SOXL", "SOXS", "TECL", "TECS", "FAS", "FAZ", "LABU", "LABD", "YINN", "YANG", "FNGU", "FNGD",
+      "NUGT", "DUST", "JNUG", "JDST", "BOIL", "KOLD", "UVXY", "SVXY", "UVIX", "SVIX", "VIXY"]
+    reason: leveraged, inverse and volatility funds are blocked
+  - id: buy-maximum
+    category: parameter_guard
+    effect: DENY
+    tools: [create_order]
+    when: args.side == "buy" && call.amount_cents > 500000
+    reason: buy orders above 5,000 USD are blocked
+  - id: buy-approval
+    category: hitl_escalation
+    effect: REQUIRE_APPROVAL
+    tools: [create_order]
+    when: args.side == "buy" && call.amount_cents > 100000
+    reason: buy orders above 1,000 USD need approval
+  - id: sell-approval
+    category: hitl_escalation
+    effect: REQUIRE_APPROVAL
+    tools: [create_order]
+    when: args.side == "sell"
+    reason: a limit price does not cap what a sale is worth
+  - id: close-approval
+    category: hitl_escalation
+    effect: REQUIRE_APPROVAL
+    tools: [close_position]
+    reason: closing a position sells at the market price
+  - id: order-tainted
+    category: context_taint
+    effect: REQUIRE_APPROVAL
+    tools: [create_order]
+    when: tainted
+    reason: the agent recently read untrusted content
+quotas:
+  - id: daily-buys
+    tools: [create_order]
+    when: args.side == "buy"
+    window: 24h
+    max_cents: 1000000
+    currency: USD
+  - id: daily-orders
+    tools: [create_order]
+    window: 24h
+    max_calls: 50

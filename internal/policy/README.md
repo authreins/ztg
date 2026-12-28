@@ -32,7 +32,7 @@ quotas:
 Conditions are CEL and can use:
 
 - `args`: the tool's own arguments
-- `call`: attributes from the Connector Profile (`action_class`, `amount_cents`, `currency`, `symbol`, `order_type`, `country_prefix`)
+- `call`: attributes from the [Connector Profile](../../packs/README.md) (`action_class`, `amount_cents`, `currency`, `symbol`, `order_type`, `country_prefix`)
 - `trigger`: `"interactive"`, `"cron"` or `"webhook"`
 - `tainted`: whether the agent recently read untrusted content
 

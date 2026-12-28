@@ -1,0 +1,72 @@
+# Invoice lookups and small refunds. Name your connectors "stripe" (hosted MCP) and
+# "stripe-api" (REST, needed for refunds).
+version: 1
+name: stripe-safe
+connector: stripe-api
+rules:
+  - id: docs
+    category: access_surface
+    effect: ALLOW
+    connector: stripe
+    tools: [search_stripe_documentation, stripe_implementation_planner, stripe_api_search, stripe_api_details, get_stripe_account_info]
+  - id: broad-reads
+    category: hitl_escalation
+    effect: REQUIRE_APPROVAL
+    connector: stripe
+    tools: [stripe_api_read, stripe_analytics, get_balance_summary]
+    reason: these can read any data in the Stripe account
+  - id: no-broad-writes
+    category: access_surface
+    effect: DENY
+    connector: stripe
+    tools: [stripe_api_write, send_money, transfer_money, convert_currency, setup_recipient, atlas_company_formation, send_stripe_feedback]
+    reason: this can move money or change anything in the account; use create_refund on stripe-api for refunds
+  - id: no-payouts-or-links
+    category: access_surface
+    effect: DENY
+    tools: [create_payout, create_payment_link]
+    reason: payouts and payment links are blocked
+  - id: invoice-reads
+    category: access_surface
+    effect: ALLOW
+    tools: [list_invoices, get_invoice, list_refunds, get_refund]
+  - id: refunds
+    category: access_surface
+    effect: ALLOW
+    tools: [create_refund]
+  - id: refund-fields
+    category: parameter_guard
+    effect: DENY
+    tools: [create_refund]
+    when: '!args.all(k, k in ["charge", "payment_intent", "amount", "currency", "reason", "metadata"])'
+    reason: only charge, payment_intent, amount, currency, reason and metadata are allowed
+  - id: refund-currency
+    category: parameter_guard
+    effect: DENY
+    tools: [create_refund]
+    when: call.currency != "USD"
+    reason: only USD refunds are allowed
+  - id: refund-maximum
+    category: parameter_guard
+    effect: DENY
+    tools: [create_refund]
+    when: call.amount_cents > 50000
+    reason: refunds above 500 USD are blocked
+  - id: refund-approval
+    category: hitl_escalation
+    effect: REQUIRE_APPROVAL
+    tools: [create_refund]
+    when: call.amount_cents > 5000
+    reason: refunds above 50 USD need approval
+  - id: refund-tainted
+    category: context_taint
+    effect: REQUIRE_APPROVAL
+    tools: [create_refund]
+    when: tainted
+    reason: the agent recently read untrusted content
+quotas:
+  - id: daily-refunds
+    tools: [create_refund]
+    window: 24h
+    max_cents: 100000
+    currency: USD

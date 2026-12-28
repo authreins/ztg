@@ -1,0 +1,55 @@
+# Text messages to the US, Canada and the UK. Name your connector "twilio".
+#
+# The +1 numbering plan (NANP) also has Caribbean and Pacific area codes. "+1" here covers
+# the US territories among them, such as Puerto Rico and Guam, but not other countries or
+# premium numbers, whose prefix includes the area code, such as "+1876" for Jamaica.
+# Revisit after the MVP.
+version: 1
+name: twilio-anti-fraud
+connector: twilio
+rules:
+  - id: reads
+    category: access_surface
+    effect: ALLOW
+    tools: [list_messages, get_message, list_calls, get_call]
+  - id: messages
+    category: access_surface
+    effect: ALLOW
+    tools: [create_message]
+  - id: message-fields
+    category: parameter_guard
+    effect: DENY
+    tools: [create_message]
+    when: '!args.all(k, k in ["AccountSid", "To", "From", "MessagingServiceSid", "Body", "ContentSid", "ContentVariables"])'
+    reason: only To, From, MessagingServiceSid, Body, ContentSid and ContentVariables are allowed
+  - id: countries
+    category: parameter_guard
+    effect: DENY
+    tools: [create_message, create_call]
+    when: '!(call.country_prefix in ["+1", "+44"])'
+    reason: only US, Canadian and UK phone numbers are allowed
+  - id: call-approval
+    category: hitl_escalation
+    effect: REQUIRE_APPROVAL
+    tools: [create_call]
+    reason: a call's instructions can dial other numbers
+  - id: message-tainted
+    category: context_taint
+    effect: REQUIRE_APPROVAL
+    tools: [create_message]
+    when: tainted
+    reason: the agent recently read untrusted content
+  - id: no-account-changes
+    category: access_surface
+    effect: DENY
+    tools: [create_subaccount, update_call, update_message, delete_message, delete_call]
+    reason: changing calls, message history or accounts is blocked
+quotas:
+  - id: hourly-messages
+    tools: [create_message]
+    window: 1h
+    max_calls: 20
+  - id: hourly-calls
+    tools: [create_call]
+    window: 1h
+    max_calls: 10

@@ -1,0 +1,26 @@
+# Stripe's hosted MCP server, https://mcp.stripe.com (tool list from
+# https://docs.stripe.com/mcp, December 2026). It has no tool for a single action such as
+# a refund: those all go through stripe_api_write. Stripe documents neither the tools'
+# parameters nor an idempotency key, so no amount can be read here. Use the stripe-api
+# profile for refunds.
+version: 1
+name: stripe
+kind: mcp
+idempotency: {strategy: none}
+operations:
+  - {tool: search_stripe_documentation, action_class: read}
+  - {tool: stripe_implementation_planner, action_class: read}
+  - {tool: stripe_api_search, action_class: read}
+  - {tool: stripe_api_details, action_class: read}
+  - {tool: get_stripe_account_info, action_class: read}
+  - {tool: get_balance_summary, action_class: read}
+  - {tool: stripe_analytics, action_class: read, untrusted: true}
+  - {tool: stripe_directory_search, action_class: read, untrusted: true}
+  - {tool: stripe_api_read, action_class: read, untrusted: true}
+  - {tool: stripe_api_write, action_class: write}
+  - {tool: send_money, action_class: write}
+  - {tool: transfer_money, action_class: write}
+  - {tool: convert_currency, action_class: write}
+  - {tool: setup_recipient, action_class: write}
+  - {tool: atlas_company_formation, action_class: write}
+  - {tool: send_stripe_feedback, action_class: write}

@@ -221,6 +221,12 @@ func describeCall(c ast.CallExpr) (string, bool) {
 		if name, ok := describePresence(args[0]); ok {
 			return name + " is not given", true
 		}
+		if args[0].Kind() == ast.CallKind && args[0].AsCall().FunctionName() == operators.In {
+			in := args[0].AsCall().Args()
+			left, okLeft := describeField(in[0])
+			right, okRight := describeValue(in[1], true)
+			return left + " is not one of " + right, okLeft && okRight
+		}
 	default:
 		word, ok := operatorWords[op]
 		if !ok {

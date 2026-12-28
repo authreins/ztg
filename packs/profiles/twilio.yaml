@@ -1,0 +1,28 @@
+# Twilio's REST API, https://api.twilio.com. Fields are from
+# https://www.twilio.com/docs/messaging/api/message-resource and
+# https://www.twilio.com/docs/voice/api/call-resource. Neither documents an idempotency
+# key, so ZTG blocks a retry whose first attempt may have gone through.
+version: 1
+name: twilio
+kind: openapi
+idempotency: {strategy: none}
+operations:
+  - {tool: list_messages, method: GET, path: "/2010-04-01/Accounts/{AccountSid}/Messages.json", action_class: read, untrusted: true}
+  - {tool: get_message, method: GET, path: "/2010-04-01/Accounts/{AccountSid}/Messages/{Sid}.json", action_class: read, untrusted: true}
+  - tool: create_message
+    method: POST
+    path: "/2010-04-01/Accounts/{AccountSid}/Messages.json"
+    action_class: write
+    country_prefix: {field: To}
+  - {tool: update_message, method: POST, path: "/2010-04-01/Accounts/{AccountSid}/Messages/{Sid}.json", action_class: write}
+  - {tool: delete_message, method: DELETE, path: "/2010-04-01/Accounts/{AccountSid}/Messages/{Sid}.json", action_class: write}
+  - {tool: list_calls, method: GET, path: "/2010-04-01/Accounts/{AccountSid}/Calls.json", action_class: read}
+  - {tool: get_call, method: GET, path: "/2010-04-01/Accounts/{AccountSid}/Calls/{Sid}.json", action_class: read}
+  - tool: create_call
+    method: POST
+    path: "/2010-04-01/Accounts/{AccountSid}/Calls.json"
+    action_class: write
+    country_prefix: {field: To}
+  - {tool: update_call, method: POST, path: "/2010-04-01/Accounts/{AccountSid}/Calls/{Sid}.json", action_class: write}
+  - {tool: delete_call, method: DELETE, path: "/2010-04-01/Accounts/{AccountSid}/Calls/{Sid}.json", action_class: write}
+  - {tool: create_subaccount, method: POST, path: /2010-04-01/Accounts.json, action_class: write}
