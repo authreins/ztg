@@ -5,7 +5,9 @@
 You need Go 1.21 or newer and Docker. Go downloads the pinned toolchain, and `make` fetches the linter and sqlc.
 
 ```sh
-make check      # vet, lint, import boundaries, race tests
+make check      # vet, lint, import boundaries, generated code, race tests (starts the databases)
+make check-unit # the same without Docker, so without the database tests
+make sqlc       # regenerate the query code after changing a migration or query
 make dev-up     # Postgres on localhost:55432, Redis on localhost:56379
 make dev-down   # stop them, keep the data
 ```

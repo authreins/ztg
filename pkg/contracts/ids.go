@@ -1,6 +1,7 @@
 package contracts
 
 import (
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"uuid"
@@ -61,4 +62,19 @@ func (id *ID[kind]) UnmarshalText(text []byte) error {
 	}
 	*id = parsed
 	return nil
+}
+
+// Value and Scan store the ID in a database column. Like the text form, a missing or
+// zero ID is an error.
+func (id ID[kind]) Value() (driver.Value, error) {
+	text, err := id.MarshalText()
+	return string(text), err
+}
+
+func (id *ID[kind]) Scan(src any) error {
+	s, ok := src.(string)
+	if !ok {
+		return fmt.Errorf("%w: cannot read it from %T", ErrInvalidID, src)
+	}
+	return id.UnmarshalText([]byte(s))
 }

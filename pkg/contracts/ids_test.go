@@ -55,3 +55,23 @@ func TestZeroIDDoesNotMarshal(t *testing.T) {
 		t.Fatalf("zero ID marshalled to %s, want an error", b)
 	}
 }
+
+func TestIDInDatabase(t *testing.T) {
+	id := NewTenantID()
+	v, err := id.Value()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var back TenantID
+	if err := back.Scan(v); err != nil || back != id {
+		t.Fatalf("round trip of %q = %q, %v", id, back, err)
+	}
+	if v, err := (TenantID{}).Value(); err == nil {
+		t.Errorf("zero ID was stored as %v, want an error", v)
+	}
+	for _, bad := range []any{nil, "", "00000000-0000-0000-0000-000000000000", 7} {
+		if err := new(TenantID).Scan(bad); err == nil {
+			t.Errorf("Scan(%v) succeeded, want an error", bad)
+		}
+	}
+}

@@ -8,3 +8,13 @@ sql:
         package: sqlcgen
         out: internal/store/postgres/sqlcgen
         sql_package: pgx/v5
+        omit_unused_structs: true
+        overrides:
+          - column: "*.tenant_id"
+            go_type: github.com/authreins/ztg/pkg/contracts.TenantID
+          - column: tenants.id
+            go_type: github.com/authreins/ztg/pkg/contracts.TenantID
+          - column: audit_logs.event_id
+            go_type: github.com/authreins/ztg/pkg/contracts.AuditID
+          - column: audit_logs.occurred_at
+            go_type: time.Time

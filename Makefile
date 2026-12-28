@@ -10,9 +10,13 @@ DEV_COMPOSE = docker compose -f deploy/oss/docker-compose.dev.yml
 # that targets a newer Go than the one it was built with.
 GO_TOOL = GOTOOLCHAIN=$$(go env GOVERSION) go run
 
-.PHONY: check vet lint boundaries test-race fmt sqlc dev-up dev-down
+.PHONY: check check-unit vet lint boundaries sqlc-check test-race fmt sqlc dev-up dev-down
 
-check: vet lint boundaries test-race
+check: vet lint boundaries sqlc-check test-race
+
+# Everything that needs no Docker. Run the full check before committing.
+check-unit: vet lint boundaries sqlc-check
+	go test -race -count=1 $$(go list ./... | grep -v /internal/store/postgres)
 
 vet:
 	go vet ./...
@@ -26,7 +30,12 @@ boundaries:
 	bad=$$(echo "$$deps" | grep -E '^github.com/(authreins/ztg/internal/store/postgres|jackc/pgx)'); \
 	if [ -n "$$bad" ]; then echo "runtime plane must not depend on Postgres:"; echo "$$bad"; exit 1; fi
 
-test-race:
+# Fails if the generated queries are out of date.
+sqlc-check:
+	$(GO_TOOL) github.com/sqlc-dev/sqlc/cmd/sqlc@$(SQLC_VERSION) diff
+
+# The store tests use the dev Postgres, each run in a database of its own.
+test-race: dev-up
 	go test -race -count=1 ./...
 
 fmt:
