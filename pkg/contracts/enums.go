@@ -1,0 +1,108 @@
+package contracts
+
+import "fmt"
+
+// Effect is what a matching rule does. Lower values are stricter, so the strictest
+// of several matches is their minimum, and the zero value denies.
+type Effect uint8
+
+const (
+	EffectDeny Effect = iota
+	EffectRequireApproval
+	EffectAllow
+)
+
+var effectNames = []string{"DENY", "REQUIRE_APPROVAL", "ALLOW"}
+
+func (e Effect) MarshalText() ([]byte, error)  { return enumText(effectNames, e) }
+func (e *Effect) UnmarshalText(b []byte) error { return parseEnum(effectNames, e, b) }
+
+// Mode is whether an agent's policy blocks calls or only records what it would do.
+type Mode uint8
+
+const (
+	ModeEnforce Mode = iota
+	ModeShadow
+)
+
+var modeNames = []string{"ENFORCE", "SHADOW"}
+
+func (m Mode) MarshalText() ([]byte, error)  { return enumText(modeNames, m) }
+func (m *Mode) UnmarshalText(b []byte) error { return parseEnum(modeNames, m, b) }
+
+// QuotaScope is who shares a quota. The zero value is the stricter one: every agent
+// in the tenant draws from the same bucket.
+type QuotaScope uint8
+
+const (
+	QuotaScopeOrg QuotaScope = iota
+	QuotaScopeAgent
+)
+
+var quotaScopeNames = []string{"org", "agent"}
+
+func (s QuotaScope) MarshalText() ([]byte, error)  { return enumText(quotaScopeNames, s) }
+func (s *QuotaScope) UnmarshalText(b []byte) error { return parseEnum(quotaScopeNames, s, b) }
+
+// Category groups rules by what they control. The zero value is invalid.
+type Category uint8
+
+const (
+	CategoryAccessSurface Category = iota + 1
+	CategoryParameterGuard
+	CategoryVelocityQuota
+	CategoryHITLEscalation
+	CategoryContextTaint
+)
+
+var categoryNames = []string{"", "access_surface", "parameter_guard", "velocity_quota", "hitl_escalation", "context_taint"}
+
+func (c Category) MarshalText() ([]byte, error)  { return enumText(categoryNames, c) }
+func (c *Category) UnmarshalText(b []byte) error { return parseEnum(categoryNames, c, b) }
+
+// CallerMode is who stands behind an agent. The zero value is invalid.
+type CallerMode uint8
+
+const (
+	CallerSingleOwner CallerMode = iota + 1
+	CallerSharedBot
+	CallerAutonomous
+)
+
+var callerModeNames = []string{"", "single_owner", "shared_bot", "autonomous"}
+
+func (m CallerMode) MarshalText() ([]byte, error)  { return enumText(callerModeNames, m) }
+func (m *CallerMode) UnmarshalText(b []byte) error { return parseEnum(callerModeNames, m, b) }
+
+// Trigger is what started the agent, taken only from its signed token. The zero
+// value is invalid.
+type Trigger uint8
+
+const (
+	TriggerInteractive Trigger = iota + 1
+	TriggerCron
+	TriggerWebhook
+)
+
+var triggerNames = []string{"", "interactive", "cron", "webhook"}
+
+func (t Trigger) MarshalText() ([]byte, error)  { return enumText(triggerNames, t) }
+func (t *Trigger) UnmarshalText(b []byte) error { return parseEnum(triggerNames, t, b) }
+
+// enumText and parseEnum treat an empty name as an invalid value.
+func enumText[E ~uint8](names []string, e E) ([]byte, error) {
+	if int(e) >= len(names) || names[e] == "" {
+		return nil, fmt.Errorf("invalid %T value %d", e, uint8(e))
+	}
+	return []byte(names[e]), nil
+}
+
+func parseEnum[E ~uint8](names []string, dst *E, text []byte) error {
+	for i, name := range names {
+		if name != "" && name == string(text) {
+			*dst = E(i)
+			return nil
+		}
+	}
+	return fmt.Errorf("invalid %T value %q", *dst, text)
+}
