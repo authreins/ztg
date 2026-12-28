@@ -70,16 +70,22 @@ CREATE TABLE connectors (
     )
 );
 
--- The tenant's own packs. Built-in packs ship inside the binary.
+-- Every pack an agent can use. The starter packs in the binary are only templates: a
+-- tenant copies one here and may then edit it, so an upgrade never changes its rules.
 CREATE TABLE policy_packs (
     tenant_id   uuid NOT NULL REFERENCES tenants (id),
     id          uuid NOT NULL,
     name        text NOT NULL CHECK (name ~ '^[a-z0-9][a-z0-9-]{0,62}$'),
     source_yaml text NOT NULL,
+    -- The starter pack this was copied from, and the hash of that version. The hash shows
+    -- whether the tenant has edited its copy and whether a newer version exists.
+    template        text,
+    template_sha256 text CHECK (template_sha256 ~ '^[0-9a-f]{64}$'),
     created_at  timestamptz NOT NULL DEFAULT now(),
     updated_at  timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (tenant_id, id),
-    UNIQUE (tenant_id, name)
+    UNIQUE (tenant_id, name),
+    CHECK ((template IS NULL) = (template_sha256 IS NULL))
 );
 
 CREATE TABLE agents (
@@ -99,14 +105,12 @@ CREATE TABLE agents (
 );
 
 CREATE TABLE agent_pack_attachments (
-    tenant_id    uuid NOT NULL,
-    agent_id     uuid NOT NULL,
-    pack_id      uuid,
-    builtin_pack text CHECK (builtin_pack ~ '^[a-z0-9][a-z0-9-]{0,62}$'),
+    tenant_id uuid NOT NULL,
+    agent_id  uuid NOT NULL,
+    pack_id   uuid NOT NULL,
+    PRIMARY KEY (tenant_id, agent_id, pack_id),
     FOREIGN KEY (tenant_id, agent_id) REFERENCES agents (tenant_id, id) ON DELETE CASCADE,
-    FOREIGN KEY (tenant_id, pack_id) REFERENCES policy_packs (tenant_id, id),
-    CHECK (num_nonnulls(pack_id, builtin_pack) = 1),
-    UNIQUE NULLS NOT DISTINCT (tenant_id, agent_id, pack_id, builtin_pack)
+    FOREIGN KEY (tenant_id, pack_id) REFERENCES policy_packs (tenant_id, id)
 );
 
 -- One row per tenant, locked while a new version is built.

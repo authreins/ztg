@@ -13,6 +13,7 @@ import (
 	"github.com/authreins/ztg/internal/policy"
 	"github.com/authreins/ztg/internal/store/postgres/sqlcgen"
 	"github.com/authreins/ztg/internal/tenant"
+	"github.com/authreins/ztg/packs"
 	"github.com/authreins/ztg/pkg/contracts"
 )
 
@@ -84,6 +85,41 @@ func TestTenantDoesNotOutliveTheTransaction(t *testing.T) {
 		if setting != "" || visible != 0 {
 			t.Errorf("after the transaction the connection still has tenant %q and sees %d tenants", setting, visible)
 		}
+	}
+}
+
+func TestCopyTemplate(t *testing.T) {
+	s := openStore(t)
+	lib, err := packs.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, ctxA := newTenant(t, s)
+	b, ctxB := newTenant(t, s)
+	for name, source := range lib.Sources {
+		if _, err := s.CopyTemplate(ctxA, name, source); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const name = "stripe-safe"
+	if _, err := s.CopyTemplate(ctxA, name, lib.Sources[name]); !errors.Is(err, ErrPackExists) {
+		t.Errorf("second copy = %v, want ErrPackExists", err)
+	}
+	id, err := s.CopyTemplate(ctxB, name, lib.Sources[name])
+	if err != nil {
+		t.Fatalf("another tenant's copy: %v", err)
+	}
+	var source, template string
+	var unedited bool
+	if err := connectAs(t, testURL).QueryRow(t.Context(), `SELECT source_yaml, template, template_sha256 = encode(sha256(convert_to(source_yaml, 'UTF8')), 'hex')
+		FROM policy_packs WHERE tenant_id = $1 AND id = $2 AND name = template`, b, id).Scan(&source, &template, &unedited); err != nil {
+		t.Fatal(err)
+	}
+	if source != string(lib.Sources[name]) || template != name || !unedited {
+		t.Errorf("copy of %q is changed or its hash does not match", template)
+	}
+	if _, err := policy.ParsePack([]byte(source)); err != nil {
+		t.Errorf("the stored copy no longer parses: %v", err)
 	}
 }
 

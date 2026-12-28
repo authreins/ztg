@@ -14,6 +14,8 @@ sql:
             go_type: github.com/authreins/ztg/pkg/contracts.TenantID
           - column: tenants.id
             go_type: github.com/authreins/ztg/pkg/contracts.TenantID
+          - column: policy_packs.id
+            go_type: github.com/authreins/ztg/pkg/contracts.PackID
           - column: audit_logs.event_id
             go_type: github.com/authreins/ztg/pkg/contracts.AuditID
           - column: audit_logs.occurred_at

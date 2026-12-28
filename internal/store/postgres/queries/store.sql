@@ -10,6 +10,10 @@ INSERT INTO tenant_policy_state (tenant_id) VALUES ($1);
 -- name: InsertAuditHead :exec
 INSERT INTO audit_heads (tenant_id) VALUES ($1);
 
+-- name: InsertTemplateCopy :exec
+INSERT INTO policy_packs (tenant_id, id, name, source_yaml, template, template_sha256)
+VALUES (sqlc.arg(tenant_id), sqlc.arg(id), sqlc.arg(template)::text, sqlc.arg(source_yaml), sqlc.arg(template)::text, sqlc.arg(template_sha256)::text);
+
 -- name: LockPolicyState :one
 SELECT active_version FROM tenant_policy_state WHERE tenant_id = $1 FOR UPDATE;
 

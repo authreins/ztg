@@ -107,6 +107,30 @@ func (q *Queries) InsertPolicyVersion(ctx context.Context, arg InsertPolicyVersi
 	return err
 }
 
+const insertTemplateCopy = `-- name: InsertTemplateCopy :exec
+INSERT INTO policy_packs (tenant_id, id, name, source_yaml, template, template_sha256)
+VALUES ($1, $2, $3::text, $4, $3::text, $5::text)
+`
+
+type InsertTemplateCopyParams struct {
+	TenantID       contracts.TenantID
+	ID             contracts.PackID
+	Template       string
+	SourceYaml     string
+	TemplateSha256 string
+}
+
+func (q *Queries) InsertTemplateCopy(ctx context.Context, arg InsertTemplateCopyParams) error {
+	_, err := q.db.Exec(ctx, insertTemplateCopy,
+		arg.TenantID,
+		arg.ID,
+		arg.Template,
+		arg.SourceYaml,
+		arg.TemplateSha256,
+	)
+	return err
+}
+
 const insertTenant = `-- name: InsertTenant :exec
 
 INSERT INTO tenants (id, slug, name) VALUES ($1, $2, $3)

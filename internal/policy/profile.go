@@ -49,7 +49,7 @@ type Operation struct {
 	Path        string `yaml:"path"`
 	ActionClass string `yaml:"action_class"`
 	// Untrusted marks a tool whose result can hold text written by outsiders. Reading
-	// it taints the agent.
+	// it taints the agent. A tool that the profile does not list is untrusted.
 	Untrusted     bool        `yaml:"untrusted"`
 	Amount        *AmountSpec `yaml:"amount"`
 	Currency      *FieldSpec  `yaml:"currency"`
@@ -156,13 +156,14 @@ func (op *Operation) check(kind string) error {
 	return nil
 }
 
-// Operation returns what the profile says about a tool. A tool it does not list is a
-// write that nothing else is known about.
+// Operation returns what the profile says about a tool. A tool it does not list, and any
+// tool of a connector without a profile (nil), is an untrusted write that nothing else is
+// known about.
 func (p *Profile) Operation(tool string) Operation {
-	if op := p.byTool[tool]; op != nil {
-		return *op
+	if p != nil && p.byTool[tool] != nil {
+		return *p.byTool[tool]
 	}
-	return Operation{Tool: tool, ActionClass: ActionWrite}
+	return Operation{Tool: tool, ActionClass: ActionWrite, Untrusted: true}
 }
 
 // Attributes extracts the canonical facts of one call. Args must come from ParseArgs.

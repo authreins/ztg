@@ -14,9 +14,11 @@ import (
 //go:embed *.yaml profiles/*.yaml
 var files embed.FS
 
-// Library is every built-in pack and profile, by name.
+// Library is every built-in pack and profile, by name. The packs are templates: a tenant
+// uses its own copy, made from Sources.
 type Library struct {
 	Packs    map[string]*policy.Document
+	Sources  map[string][]byte
 	Profiles map[string]*policy.Profile
 }
 
@@ -27,7 +29,16 @@ func Load() (Library, error) {
 		return Library{}, err
 	}
 	profiles, err := parseAll("profiles/*.yaml", policy.ParseProfile, func(p *policy.Profile) string { return p.Name })
-	return Library{packs, profiles}, err
+	if err != nil {
+		return Library{}, err
+	}
+	sources := map[string][]byte{}
+	for name := range packs {
+		if sources[name], err = files.ReadFile(name + ".yaml"); err != nil {
+			return Library{}, err
+		}
+	}
+	return Library{packs, sources, profiles}, nil
 }
 
 func parseAll[T any](glob string, parse func([]byte) (*T, error), name func(*T) string) (map[string]*T, error) {

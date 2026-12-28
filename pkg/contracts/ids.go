@@ -18,19 +18,26 @@ type (
 	tenantKind struct{}
 	agentKind  struct{}
 	auditKind  struct{}
+	packKind   struct{}
+	tokenKind  struct{}
 
 	TenantID = ID[tenantKind]
 	AgentID  = ID[agentKind]
 	AuditID  = ID[auditKind]
+	PackID   = ID[packKind]
+	TokenID  = ID[tokenKind]
 )
 
 func NewTenantID() TenantID { return TenantID{uuid.NewV7()} }
 func NewAgentID() AgentID   { return AgentID{uuid.NewV7()} }
 func NewAuditID() AuditID   { return AuditID{uuid.NewV7()} }
+func NewPackID() PackID     { return PackID{uuid.NewV7()} }
+func NewTokenID() TokenID   { return TokenID{uuid.NewV7()} }
 
 func ParseTenantID(s string) (TenantID, error) { return parseID[tenantKind](s) }
 func ParseAgentID(s string) (AgentID, error)   { return parseID[agentKind](s) }
 func ParseAuditID(s string) (AuditID, error)   { return parseID[auditKind](s) }
+func ParseTokenID(s string) (TokenID, error)   { return parseID[tokenKind](s) }
 
 // parseID accepts only the canonical lowercase form. uuid.Parse also takes braces,
 // URNs and undashed input, which would give one tenant several spellings.

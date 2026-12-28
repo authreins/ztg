@@ -3,6 +3,8 @@ package postgres
 import (
 	"context"
 	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,6 +22,7 @@ import (
 var (
 	ErrSlugTaken      = errors.New("tenant slug is already taken")
 	ErrTenantNotFound = errors.New("tenant not found")
+	ErrPackExists     = errors.New("a policy pack with this name already exists")
 	// ErrUnsafeRole means the connection would ignore row-level security.
 	ErrUnsafeRole = errors.New("database role bypasses row-level security")
 )
@@ -113,6 +116,24 @@ func (s *Store) LookupTenant(ctx context.Context, slug string) (Tenant, error) {
 		return Tenant{}, fmt.Errorf("look up tenant: %w", err)
 	}
 	return t, nil
+}
+
+// CopyTemplate gives the tenant its own copy of a starter pack, which it may then edit.
+func (s *Store) CopyTemplate(ctx context.Context, name string, source []byte) (contracts.PackID, error) {
+	packID := contracts.NewPackID()
+	sum := sha256.Sum256(source)
+	err := s.InTenant(ctx, func(id contracts.TenantID, q *sqlcgen.Queries) error {
+		return q.InsertTemplateCopy(ctx, sqlcgen.InsertTemplateCopyParams{
+			TenantID: id, ID: packID, Template: name, SourceYaml: string(source), TemplateSha256: hex.EncodeToString(sum[:]),
+		})
+	})
+	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.ConstraintName == "policy_packs_tenant_id_name_key" {
+		return contracts.PackID{}, ErrPackExists
+	}
+	if err != nil {
+		return contracts.PackID{}, fmt.Errorf("copy starter pack: %w", err)
+	}
+	return packID, nil
 }
 
 // PublishPolicy makes the next policy version active and queues it for the runtimes, in

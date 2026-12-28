@@ -113,16 +113,18 @@ func TestTextAttributes(t *testing.T) {
 	}
 }
 
-func TestUnknownToolIsAWrite(t *testing.T) {
+func TestUnknownToolIsAnUntrustedWrite(t *testing.T) {
 	p, err := ParseProfile([]byte("version: 1\nname: p\nkind: mcp\nidempotency: {strategy: none}\noperations:\n  - {tool: look, action_class: read}\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := p.Operation("look").ActionClass; got != ActionRead {
-		t.Errorf("listed read = %q", got)
+	if op := p.Operation("look"); op.ActionClass != ActionRead || op.Untrusted {
+		t.Errorf("listed read = %+v", op)
 	}
-	if got := p.Operation("new_tool").Attributes(nil).ActionClass; got != ActionWrite {
-		t.Errorf("unlisted tool = %q, want write", got)
+	for name, p := range map[string]*Profile{"unlisted tool": p, "no profile": nil} {
+		if op := p.Operation("new_tool"); op.Attributes(nil).ActionClass != ActionWrite || !op.Untrusted {
+			t.Errorf("%s = %+v, want an untrusted write", name, op)
+		}
 	}
 }
 
