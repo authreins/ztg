@@ -1,0 +1,54 @@
+version: "2"
+
+linters:
+  enable:
+    - depguard
+  settings:
+    depguard:
+      rules:
+        # The runtime plane never talks to Postgres. `make boundaries` also checks
+        # transitive imports, which depguard cannot see.
+        zero-db-runtime:
+          files:
+            - "**/cmd/ztg-runtime/**"
+            - "**/pkg/app/runtime/**"
+            - "**/internal/proxy/**"
+          deny:
+            - pkg: github.com/authreins/ztg/internal/store/postgres
+              desc: the runtime plane must not touch Postgres
+            - pkg: github.com/jackc/pgx
+              desc: the runtime plane must not touch Postgres
+        pure-domain:
+          files:
+            - "**/internal/tenant/**"
+            - "**/internal/policy/**"
+            - "**/internal/engine/**"
+            - "**/internal/audit/**"
+          deny:
+            - pkg: net/http
+              desc: domain packages do no I/O
+            - pkg: github.com/jackc/pgx
+              desc: domain packages do no I/O
+            - pkg: github.com/redis/go-redis
+              desc: domain packages do no I/O
+            - pkg: github.com/authreins/ztg/pkg/ext
+              desc: domain packages do not know about extension hooks
+            - pkg: github.com/authreins/ztg/pkg/app
+              desc: domain packages do not know about app wiring
+        contracts-stdlib-only:
+          list-mode: strict
+          files:
+            - "**/pkg/contracts/**"
+          allow:
+            - $gostd
+        ext-public-only:
+          list-mode: strict
+          files:
+            - "**/pkg/ext/**"
+          allow:
+            - $gostd
+            - github.com/authreins/ztg/pkg/contracts
+
+formatters:
+  enable:
+    - gofmt

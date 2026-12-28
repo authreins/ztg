@@ -1,0 +1,9 @@
+.DS_Store
+.env
+.env.*
+!.env.example
+go.work
+go.work.sum
+/bin/
+node_modules/
+.next/

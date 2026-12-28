@@ -1,0 +1,161 @@
+# AuthReins ZTG — Holistic Architecture & MVP Spec
+
+## 1. Product Thesis & Core Wedge
+**AuthReins ZTG (Zero-Trust Gateway)** is an Apache-2.0 open-source core and cloud-extensible runtime security proxy and zero-storage credential broker for autonomous AI agents (Claude Code, Hermes Agent, OpenClaw, n8n) calling MCP servers and OpenAPI/REST APIs.
+
+**The Problem:** Connecting autonomous agents to production tools (Stripe, Alpaca, Twilio, databases) typically means handing them raw, over-privileged API keys. One prompt injection, hallucination, or concurrent retry loop can leak secrets, drain funds, or exfiltrate customer data.
+
+**MVP Wedge:**
+1. **Zero raw keys on the agent:** Agents hold only revocable, agent-scoped Ed25519 Delegation JWTs (RFC 8693 `sub` + `act.sub`) locked to a dedicated Agent endpoint—never raw upstream credentials.
+2. **Zero-storage secrets:** ZTG never persists customer API keys in PostgreSQL or Redis. It fetches them live into RAM at execution time (AWS Secrets Manager via `sts:AssumeRole` + per-tenant `ExternalId`, local env for Docker OSS, or built-in Mock FinOps Sandbox), injects them exclusively on approved outbound calls, and wipes the byte slice via `defer clear(buf)`.
+3. **Race-proof financial & parameter guardrails:** Deterministic YAML + `cel-go` rules, atomic Redis Lua rolling dollar/rate quotas across parallel calls, synchronous-to-async HITL approvals, `ztg.lock.json` schema-drift quarantine, and tamper-evident per-tenant SHA-256 hash-chained audit logs.
+
+---
+
+## 2. Open-Core Module & Two-Repo Boundary
+ZTG is designed as an **Apache-2.0 public core** (`github.com/authreins/ztg`) that a future **private repository** (`github.com/authreins/ztg-cloud`) imports as a standard Go module. During local cross-repo development, an untracked parent `go.work` links both repos; CI always builds with `GOWORK=off` and zero `replace` directives.
+
+```text
+authreins/                              # Local workspace folder (NOT a Git repo)
+├── go.work                             # Local-only: `use (./ztg ./ztg-cloud)` — NEVER commit
+├── ztg/                                # PUBLIC repo: github.com/authreins/ztg (Apache-2.0)
+│   ├── pkg/contracts/                  # Public wire DTOs, typed IDs, PolicyBundle, Telemetry (stdlib only)
+│   ├── pkg/ext/                        # Public extension interfaces + fail-closed Noop* defaults (no pgx/redis/internal)
+│   ├── pkg/app/control/                # Control Plane composition root: NewControlApp(cfg, ControlHooks)
+│   ├── pkg/app/runtime/                # Runtime Plane composition root: NewRuntimeApp(cfg, RuntimeHooks) — ZERO pgx
+│   ├── internal/                       # Compiler-blocked domain packages (tenant, auth, policy, engine, proxy, secrets, audit, store/postgres, bus/redis)
+│   ├── packs/                          # Embedded YAML Starter Packs (stripe-safe, alpaca-defensive, twilio-anti-fraud)
+│   ├── cmd/                            # Thin ~40-line shells (ztg-control, ztg-runtime, ztg-ctl)
+│   ├── apps/web/                       # Next.js 16 console (reads GET /api/v1/capabilities)
+│   └── deploy/{docker,oss}/            # Shared Dockerfiles + 5-container OSS Docker Compose
+└── ztg-cloud/                          # PRIVATE repo: extends the core through pkg/* only
+```
+
+### Public Extension Seam (`pkg/ext` & `pkg/app/*`)
+* **`pkg/app` is strictly split into `pkg/app/control` and `pkg/app/runtime`** so `cmd/ztg-runtime` never transitively links `internal/store/postgres` or `pgx/v5` (`depguard` in `.golangci.yml` blocks direct imports; `make boundaries` blocks indirect ones).
+* **`pkg/ext` exposes compact, fail-closed contracts:** `Entitlements` (OSS defaults return `false` for all EE flags), `AuthProvider`, `AuditSink`, `ApprovalNotifier`, `SecretResolver`, `ControlHooks`, and `RuntimeHooks`.
+* **Server-Side Capability Gating:** `ztg-control` exposes `GET /api/v1/capabilities` returning `{"edition": "oss", "features": {"sso_saml": false, "scim": false, "custom_rbac": false, "siem_export": false, "multi_approver": false, "compliance_pdf": false}}`. `apps/web` reads this on load so future EE features plug in cleanly without rewriting the OSS console.
+
+---
+
+## 3. The 3-Object Policy Model (Zero Heavy RBAC in MVP)
+Rather than forcing users through multi-table IAM role hierarchies, ZTG models authorization with three composable objects compiled into one Ed25519-signed `PolicyBundle`:
+
+1. **Org Guardrails (Global Baseline, Always On):** Tenant-wide hard `DENY` rules and hygiene applied to every agent (e.g., always hide `export_all_customers`, block unattended `cron` writes). No Policy Pack or Agent override can ever bypass an Org Guardrail `DENY`.
+2. **Policy Packs (Reusable Allocation Unit):** Built-in Starter Packs plus user-created custom packs. Packs bundle rules across **5 rule categories**:
+   * `access_surface`: Tool visibility (`tools/list` scrubbing) and basic read/write permissions.
+   * `parameter_guard`: Deterministic `cel-go` checks on tool arguments (amounts, symbols, currencies, country prefixes).
+   * `velocity_quota`: Atomic rolling financial ceilings and rate limits across parallel calls.
+   * `hitl_escalation`: Thresholds that pause execution for signed human approval.
+   * `context_taint`: Runtime posture rules based on signed trigger type (`interactive` | `cron` | `webhook`) or untrusted-read taint state.
+3. **Agent Connections (`agents`):** Named connection profiles (e.g., `claude-finops`, `hermes-support`, `n8n-refunds`) with:
+   * Dedicated MCP endpoint (`/t/{tenant_slug}/a/{agent_slug}/mcp`) + cryptographically bound JWT (`act.sub == agent_id`; URL/JWT mismatch fails closed).
+   * `caller_mode`: `single_owner` (coding agent) | `shared_bot` (multi-user Slack/Teams bot passing `human.groups` / `human.sub` claims to prevent confused-deputy escalation) | `autonomous` (unattended workflow/cron).
+   * Attached Policy Packs + optional **narrowing-only** overrides (lower caps or extra denies/hides only).
+   * **Deterministic Plain-English Summary:** Rendered directly from the compiled rule AST (zero LLM involved) to display an exact, hallucination-free *"Effective Surface"* preview on every Agent page.
+
+### Evaluation Precedence & Graceful Denials
+Strict Chain of Responsibility order:
+`KillSwitch -> Explicit DENY (Org / Pack / Agent) -> REQUIRE_APPROVAL or ALLOW match (neither = Default DENY) -> Atomic Quota -> HITL Gate (REQUIRE_APPROVAL only) -> Execute`
+
+* **Effect precedence:** `Explicit DENY` > `REQUIRE_APPROVAL` > `ALLOW` > `Default DENY`. `REQUIRE_APPROVAL` is a conditional allow, so it needs no separate `ALLOW` rule.
+* This match comes before quota and approval, so a call no rule permits never reserves budget or asks a person to approve it.
+* Tools matched by `REQUIRE_APPROVAL` and not by an `Explicit DENY` stay visible in `tools/list`.
+* Supports **Shadow Mode** (observe-only logging) and **Enforce Mode** per Agent.
+* All policy denials return a valid MCP JSON-RPC response (`isError: true`) containing a structured `GracefulDenyPayload` (`status`, `audit_id`, `retryable_with_modification`, `violations`) so clients like Claude Code, Hermes, and n8n self-correct or halt cleanly without crashing.
+
+---
+
+## 4. Starter Packs & Connector Profiles
+Vendor `stdio` subprocesses are kept out of multi-tenant `ztg-runtime` containers. Each connector defines a declarative **Connector Profile** mapping vendor tool names/operations into canonical fields (`action_class`, `amount_cents`, `currency`, `symbol`, `order_type`), definite pre-execution rejection codes, and idempotency-key injection strategy (`header` | `body_field` | `none`):
+
+| Starter Pack | MVP Transport Target | Key Guardrails |
+| :--- | :--- | :--- |
+| **`stripe-safe`** | Stripe Hosted MCP (`https://mcp.stripe.com`) | Explicitly hides & denies broad `stripe_api_write` and `payout.create`; auto-allows invoice reads; enforces currency/refund caps + HITL band; supports Stripe Agent API keys / OAuth. |
+| **`alpaca-defensive`** | OpenAPI / HTTP Proxy (`/t/{slug}/a/{agent}/http/{conn}/*`) | Requires `order_type == "limit"`; blocks leveraged/inverse ETFs (`SQQQ`, `TQQQ`, `UVXY`); daily notional cap + HITL threshold; injects `client_order_id` idempotency field. |
+| **`twilio-anti-fraud`** | OpenAPI / HTTP Proxy | Restricts SMS to approved country prefixes (`+1`, `+44`); hourly message rate cap; blocks international voice calls and subaccount creation. |
+
+Any newly discovered upstream MCP tool not yet approved in `ztg.lock.json` is automatically **quarantined** (hidden from `tools/list` and blocked on `tools/call`) until an operator approves it.
+
+---
+
+## 5. Split-Plane Architecture & Distributed Event Flows
+
+```text
+[MCP / HTTP Agent] --(Ed25519 JWT)--> [ztg-runtime :8443 (1..N)] --(Live Vault Key)--> [Upstream MCP / API]
+                                                |      ^
+                        (Lua Quotas, Taint,     |      | (XREAD Policy/KillSwitch,
+                         HITL, Audit & Live)    |      |  30s Anti-Entropy Poll)
+                                                v      |
+                                         [Redis 8 Coordination Bus]
+                                                ^      |
+                           (Outbox Relay Lua,   |      | (XREADGROUP Audit Worker,
+                            HITL Wakeup, SSE)   |      v  Runtime Heartbeats)
+[Next.js Console :3000] --(REST/SSE)--> [ztg-control :8080] <--> [PostgreSQL 18 (RLS + Outbox + Audit)]
+```
+
+### 5.1 Policy & Kill-Switch Invalidation (Zero DB on Hot Path)
+1. **ACID Outbox:** `ztg-control` increments `tenant_policy_state.active_version` (`SELECT ... FOR UPDATE`), compiles and signs the Ed25519 `PolicyBundle` (including lease TTL), and inserts into `policy_versions` (or `revocations`) + `outbox_events` in one Postgres transaction.
+2. **Distributed Relay:** Every `ztg-control` replica polls `outbox_events` with `FOR UPDATE SKIP LOCKED` and executes a Redis Lua script, touching only `ztg:{tid}:*` keys, that updates `ztg:{tid}:bundle:latest` **only if `new_version > current_version`**. It then issues a separate `XADD ztg:events:policy MAXLEN ~ 10000`, and only after that marks the outbox row published. Keeping the `XADD` out of the script avoids cross-slot Lua errors. If a relay crashes between the two steps, the retry finds `new_version == current_version` and must still `XADD`; consumers ignore duplicates by version.
+3. **Replayable Consumption & Atomic Swap:** Each `ztg-runtime` replica maintains its own `XREAD` cursor, rejects downgrades (`event.Version <= local.Version`), verifies the Ed25519 signature, compiles CEL, and swaps `atomic.Pointer[CompiledBundle]`.
+4. **Anti-Entropy Safety Net:** Every 30s (with jitter), each runtime checks version hashes against Redis / `ztg-control` (`/internal/v1/bundles/versions`) to self-heal after cold boots or Redis flushes.
+5. **Kill-Switch:** Propagated via `ztg:events:killswitch` (< 2ms to runtime RAM) **and** checked inside the atomic Redis Lua quota script (`HEXISTS ztg:{tid}:revoked`) for zero propagation window on financial writes.
+
+### 5.2 Delegation Tokens & `context_taint`
+* **Agent Tokens:** Revocable, agent-scoped RFC 8693 Ed25519 JWTs locked to one `agent_id`. Default TTL is **30 days** (`2592000`s) for static MCP client configs (`claude mcp add`, n8n), configurable from **15m to 90d** per agent, with 1-click Rotate/Revoke and instant revocation checks on every call.
+* **Signed Trigger Claim:** `trigger` (`interactive` | `cron` | `webhook`) is stamped into the signed JWT at mint time—never accepted from self-reported headers or tool arguments.
+* **Untrusted-Read Taint (30m Redis TTL):** Triggering an untrusted read sets a 30-minute taint key in Redis:
+  * `single_owner` / `autonomous`: `ztg:{tid}:taint:agent:{agent_id}`
+  * `shared_bot` (when `human_sub` is present): `ztg:{tid}:taint:agent:{agent_id}:human:{human_sub}` (falling back to `agent_id` if absent)
+  * Operators can clear false-positive taint immediately via `/agents` in `ztg-control`.
+
+### 5.3 Atomic Quota Settlement & Idempotency State Machine
+Quotas execute atomically in Redis Lua (`RESERVED -> COMMITTED | RELEASED | IN_DOUBT`) using integer `Cents int64` (never `float64`):
+
+| Upstream Outcome | State Transition | Rationale |
+| :--- | :--- | :--- |
+| Policy / HITL deny, expiry, kill-switch, secret-fetch failure | `RESERVED -> RELEASED` | Stopped before dialing upstream. |
+| Pre-dial DNS / TCP / TLS failure | `RESERVED -> RELEASED` | Upstream never received the request. |
+| Definitive pre-execution HTTP rejection (`400`, `401`, `403`, `404`, `422`, `429` unless overridden by Connector Profile) or MCP JSON-RPC `-32600`, `-32601`, `-32602` | `RESERVED -> RELEASED` | Proven rejected prior to side effects. |
+| Clean HTTP `2xx` **and** (for MCP) valid JSON-RPC `result` with `isError != true` | `RESERVED -> COMMITTED` | Confirmed execution. |
+| **Everything else:** HTTP `408`, `409`, any `5xx`, read timeout, EOF/reset, JSON-RPC `-32603`/server errors, or **MCP HTTP `200` with `result.isError: true`** (unless matched as a definite pre-execution rejection in the Connector Profile) | `RESERVED -> IN_DOUBT` | Outcome is ambiguous; stays counted against the cap until reconciled or the quota window rolls over. |
+
+* **Idempotency Keys:** Derived from the quota reservation (`ztg_res_<reservation_id>`), never from per-attempt `request_id`. When an agent retries an identical call matching `(tenant_id, agent_id, tool_name, canonical_args_sha256)` against an active `IN_DOUBT` reservation within a **10-minute window**, ZTG reuses the same reservation and idempotency key (promoting `IN_DOUBT -> COMMITTED` on clean `2xx` or `RELEASED` on definite rejection). Injection is declarative per Connector Profile (`header`, `body_field`, or `none`); this reuse applies only to `header` and `body_field`.
+* **Retries Without an Idempotency Key:** When the profile says `none`, the upstream cannot recognize a retry, so a second attempt could execute twice. ZTG blocks any call matching the same tuple against an active `IN_DOUBT` reservation until it is reconciled or the quota window expires. The agent gets `isError: true` with `status: "IN_DOUBT_CONFLICT"`, `retryable_with_modification: false`, and the original `reservation_id` and `audit_id`.
+
+### 5.4 Cross-Replica HITL Approval Flow
+1. Runtime reserves quota atomically in Redis Lua, persists a `PENDING` HITL ticket (storing `canonical_args_sha256` and full approval TTL, e.g., 15–30m), and subscribes to `ztg:{tid}:hitl:{ticket_id}` (+ 3s fallback poll on `ztg:{tid}:hitl_state:{ticket_id}`).
+2. **~45s Synchronous Hold:** While waiting up to ~45 seconds, `ztg-runtime` emits periodic MCP `notifications/progress` heartbeats so responsive approvals complete inline.
+3. **Async Ticket Fallback:** If 45s elapses (or the client disconnects), ZTG returns a structured `PENDING_APPROVAL` payload (`approval_id`, `expires_at`, `retry_after_seconds`) while keeping the ticket `PENDING` and the quota `RESERVED` until approval, explicit Deny, expiry, or Kill-Switch.
+4. **Single-Use Atomic Consumption:** When an operator clicks **Approve** in `ztg-control`, it signs a single-use Ed25519 permit bound to `args_sha256`. On inline resume or agent retry, ZTG matches `(tenant_id, agent_id, tool_name, canonical_args_sha256)` (or explicit `approval_id`), transitions `APPROVED -> CONSUMED` via atomic compare-and-set, **rechecks kill-switch and revocation**, then fetches the secret and dials upstream.
+
+### 5.5 Degraded Mode & Audit Queue Failure Semantics
+| Failure Scenario | Read-Only Tools | Mutating Writes & Financial Quotas |
+| :--- | :--- | :--- |
+| **Redis Unreachable** | Serve from RAM up to signed Bundle Lease TTL (fallback HTTP poll to `ztg-control`); fail closed once lease expires. | **Fail Closed (`COORD_UNAVAILABLE`).** |
+| **Audit Queue (`XADD`) Failure** | Allow execution; emit loud structured error log (`audit_dropped_read`) + increment dropped-audit metric on runtime heartbeat. *(// shortcut: no fallback in-memory ring buffer yet)* | **Fail Closed (`AUDIT_UNAVAILABLE`).** |
+
+### 5.6 Multi-Tenancy, Security & Tamper-Evident Audit
+* **PostgreSQL 18 RLS:** Every tenant-scoped table enforces `FORCE ROW LEVEL SECURITY` using `current_setting('app.current_tenant_id', true)::uuid`. Every DB transaction runs `SET LOCAL app.current_tenant_id = $1` under a non-superuser role (safe with PgBouncer transaction pooling).
+* **Redis Key Scoping:** All state and live SSE keys are strictly `ztg:{tid}:...`. Only these global bus keys may omit the tenant prefix: `ztg:events:policy`, `ztg:events:killswitch`, `ztg:audit:stream`, `ztg:runtime:nodes`, `ztg:versions:all`. Every shared-stream entry must carry a validated `tid` UUID; producers refuse to write, and consumers refuse to process, an entry without one.
+* **Zero-Storage Secrets:** `SecretResolver` returns `[]byte` (never `string`), injected at dispatch and wiped via `defer clear(buf)`. Modes: `AWSSecretsManagerResolver` (`sts:AssumeRole` + unique tenant `ExternalId`), `LocalEnvResolver` (Docker OSS), and `MockSandboxResolver` (instant 60s trials).
+* **SSRF Protection:** Custom `net.Dialer` Control hook blocks loopback, link-local, RFC1918, and ULA IP ranges unless `ALLOW_PRIVATE_UPSTREAMS=true` (local Docker dev).
+* **Audit Chain:** `internal/audit` strips secrets/PII (`Authorization`, `X-Api-Key`, `sk_live_`, `AKIA`, JWTs) before `XADD ztg:audit:stream`. `ztg-control` consumes via `XREADGROUP` (with `XAUTOCLAIM`), computes per-tenant `row_hash = sha256(prev_hash || canonical_json)`, writes to monthly range-partitioned `audit_logs`, and exposes verification via `GET /api/v1/audit/verify` and `ztg-ctl verify-audit`.
+
+---
+
+## 6. Tech Stack & Version Pins
+* **Backend:** Go 1.27+, `github.com/go-chi/chi/v5` (`>= v5.5.0`) + `net/http`, `github.com/modelcontextprotocol/go-sdk` (`>= v1.9.1`, stateless `2026-07-28` Streamable HTTP), `cel.dev/cel-go/cel`, `go.yaml.in/yaml/v3` (`KnownFields(true)`), `github.com/jackc/pgx/v5` + `sqlc`, `github.com/redis/go-redis/v9`, `crypto/ed25519` + `github.com/golang-jwt/jwt/v5`.
+* **Infrastructure:** PostgreSQL 18, Redis 8.
+* **Console (`apps/web`):** Next.js 16 (App Router), TypeScript strict, Tailwind CSS v4, shadcn/ui, SSE live client (`GET /api/v1/stream/live`), dual auth (`NEXT_PUBLIC_AUTH_MODE=local | clerk`) with independent verification inside `ztg-control`.
+
+---
+
+## 7. Explicitly Out of Scope for MVP (Do Not Build)
+* Heavy IAM / RBAC role hierarchies, custom org roles, or Okta/SAML SCIM sync (keep Console roles fixed to `admin`, `approver`, `viewer`).
+* AI/LLM-assisted natural-language rule authoring or explanations (use Starter Packs + visual forms + deterministic AST summaries).
+* Automatic OAuth 2.1 token refresh / DPoP proof-of-possession / SPIFFE mTLS (use revocable 30d agent-scoped JWTs in MVP).
+* Terraform provider (`terraform-provider-ztg`) or GitOps PR bots.
+* Bidirectional interactive Slack/Teams approval bots (outbound webhook link to `/approvals` UI only).
+* GCP Secret Manager / HashiCorp Vault / Infisical adapters beyond the `SecretResolver` interface.
+* Anything that belongs in the private repo, or multi-region Redis HA.
