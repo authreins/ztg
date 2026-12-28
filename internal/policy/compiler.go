@@ -1,0 +1,196 @@
+package policy
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	"cel.dev/cel-go/cel"
+
+	"github.com/authreins/ztg/pkg/contracts"
+)
+
+// Source is everything that makes up one version of a tenant's policy.
+type Source struct {
+	TenantID   contracts.TenantID
+	Version    int64
+	IssuedAt   time.Time
+	Lease      time.Duration
+	Guardrails *Document
+	Agents     []AgentSource
+}
+
+type AgentSource struct {
+	ID         contracts.AgentID
+	Slug       string
+	CallerMode contracts.CallerMode
+	Mode       contracts.Mode
+	Packs      []*Document
+	Overrides  *Document
+}
+
+// Build merges guardrails, packs and overrides into one bundle, and rejects a policy
+// that the runtime could not load.
+func Build(src Source) (contracts.PolicyBundle, error) {
+	b := contracts.PolicyBundle{
+		TenantID:       src.TenantID,
+		Version:        src.Version,
+		IssuedAt:       src.IssuedAt,
+		LeaseExpiresAt: src.IssuedAt.Add(src.Lease),
+	}
+	for _, a := range src.Agents {
+		p := contracts.AgentPolicy{AgentID: a.ID, Slug: a.Slug, CallerMode: a.CallerMode, Mode: a.Mode}
+		merge(&p, orgPrefix, src.Guardrails, false, contracts.QuotaScopeOrg)
+		for _, pack := range a.Packs {
+			merge(&p, pack.Name, pack, true, contracts.QuotaScopeAgent)
+		}
+		merge(&p, agentPrefix, a.Overrides, false, contracts.QuotaScopeAgent)
+		b.Agents = append(b.Agents, p)
+	}
+	var err error
+	if b.PolicySHA256, err = policySHA256(b); err != nil {
+		return contracts.PolicyBundle{}, err
+	}
+	if _, err := Compile(b); err != nil {
+		return contracts.PolicyBundle{}, err
+	}
+	return b, nil
+}
+
+func merge(p *contracts.AgentPolicy, prefix string, d *Document, isPack bool, scope contracts.QuotaScope) {
+	if d == nil {
+		return
+	}
+	for _, r := range d.Rules {
+		p.Rules = append(p.Rules, contracts.Rule{
+			ID:       prefix + "/" + r.ID,
+			Category: r.Category,
+			Effect:   *r.Effect,
+			Grants:   isPack && *r.Effect != contracts.EffectDeny,
+			Match:    contracts.Match(r.MatchSpec),
+			Reason:   r.Reason,
+		})
+	}
+	for _, q := range d.Quotas {
+		p.Quotas = append(p.Quotas, contracts.Quota{
+			ID:            prefix + "/" + q.ID,
+			Scope:         scope,
+			WindowSeconds: int64(q.Window / time.Second),
+			MaxCalls:      (*int64)(q.MaxCalls),
+			MaxCents:      (*contracts.Cents)(q.MaxCents),
+			Currency:      q.Currency,
+			Match:         contracts.Match(q.MatchSpec),
+		})
+	}
+}
+
+// Compiled is a bundle that is ready to evaluate. It is immutable and safe for
+// concurrent use.
+type Compiled struct {
+	tenant         contracts.TenantID
+	version        int64
+	policySHA256   string
+	leaseExpiresAt time.Time
+	agents         map[contracts.AgentID]*agentPolicy
+}
+
+type agentPolicy struct {
+	mode   contracts.Mode
+	rules  []rule
+	quotas []quota
+}
+
+type rule struct {
+	contracts.Rule
+	when *condition
+}
+
+type quota struct {
+	contracts.Quota
+	when *condition
+}
+
+// Compile checks a bundle and compiles its conditions. Any invalid part fails the
+// whole bundle, so a broken deny rule is never skipped.
+func Compile(b contracts.PolicyBundle) (*Compiled, error) {
+	if b.TenantID.IsZero() || b.Version <= 0 || b.PolicySHA256 == "" || !b.LeaseExpiresAt.After(b.IssuedAt) {
+		return nil, errors.New("a bundle needs a tenant, a positive version, a policy hash and a lease")
+	}
+	env, err := newEnv()
+	if err != nil {
+		return nil, err
+	}
+	c := &Compiled{tenant: b.TenantID, version: b.Version, policySHA256: b.PolicySHA256, leaseExpiresAt: b.LeaseExpiresAt, agents: map[contracts.AgentID]*agentPolicy{}}
+	slugs := map[string]bool{}
+	conditions := map[string]*condition{} // guardrails repeat in every agent
+	for _, a := range b.Agents {
+		if a.AgentID.IsZero() || c.agents[a.AgentID] != nil {
+			return nil, fmt.Errorf("agent %q: missing or duplicate ID", a.Slug)
+		}
+		if !slugPattern.MatchString(a.Slug) || slugs[a.Slug] {
+			return nil, fmt.Errorf("agent %s: invalid or duplicate slug %q", a.AgentID, a.Slug)
+		}
+		if a.CallerMode == 0 {
+			return nil, fmt.Errorf("agent %q: caller mode is required", a.Slug)
+		}
+		slugs[a.Slug] = true
+		if c.agents[a.AgentID], err = compileAgent(env, a, conditions); err != nil {
+			return nil, fmt.Errorf("agent %q: %w", a.Slug, err)
+		}
+	}
+	return c, nil
+}
+
+func compileAgent(env *cel.Env, a contracts.AgentPolicy, conditions map[string]*condition) (*agentPolicy, error) {
+	seen := map[string]bool{}
+	compile := func(id string, m contracts.Match) (*condition, error) {
+		if id == "" || seen[id] {
+			return nil, fmt.Errorf("missing or duplicate rule ID %q", id)
+		}
+		seen[id] = true
+		if len(m.Tools) == 0 {
+			return nil, fmt.Errorf("%s: no tools", id)
+		}
+		if m.When == "" {
+			return nil, nil
+		}
+		if cached := conditions[m.When]; cached != nil {
+			return cached, nil
+		}
+		cond, err := compileCondition(env, m.When)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", id, err)
+		}
+		conditions[m.When] = cond
+		return cond, nil
+	}
+
+	p := &agentPolicy{mode: a.Mode}
+	for _, r := range a.Rules {
+		cond, err := compile(r.ID, r.Match)
+		if err != nil {
+			return nil, err
+		}
+		p.rules = append(p.rules, rule{r, cond})
+	}
+	for _, q := range a.Quotas {
+		cond, err := compile(q.ID, q.Match)
+		if err != nil {
+			return nil, err
+		}
+		if q.WindowSeconds <= 0 || (q.MaxCalls == nil && q.MaxCents == nil) || (q.MaxCents != nil && q.Currency == "") {
+			return nil, fmt.Errorf("%s: a quota needs a window, a cap, and a currency for money", q.ID)
+		}
+		p.quotas = append(p.quotas, quota{q, cond})
+	}
+	return p, nil
+}
+
+func (c *Compiled) Version() int64 { return c.version }
+
+func matches(m contracts.Match, connector, tool string, groups []string) bool {
+	return (m.Connector == "" || m.Connector == connector) &&
+		(slices.Contains(m.Tools, "*") || slices.Contains(m.Tools, tool)) &&
+		(len(m.Groups) == 0 || slices.ContainsFunc(m.Groups, func(g string) bool { return slices.Contains(groups, g) }))
+}

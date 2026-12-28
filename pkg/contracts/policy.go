@@ -4,8 +4,11 @@ import "time"
 
 // PolicyBundle is one tenant's compiled policy, as sent to the runtime plane.
 type PolicyBundle struct {
-	TenantID       TenantID      `json:"tenant_id"`
-	Version        int64         `json:"version"`
+	TenantID TenantID `json:"tenant_id"`
+	Version  int64    `json:"version"`
+	// PolicySHA256 identifies the policy itself, without the lease times. Renewing a
+	// lease copies it unchanged.
+	PolicySHA256   string        `json:"policy_sha256"`
 	IssuedAt       time.Time     `json:"issued_at"`
 	LeaseExpiresAt time.Time     `json:"lease_expires_at"`
 	Agents         []AgentPolicy `json:"agents"`
@@ -31,7 +34,9 @@ type AgentPolicy struct {
 
 // Match selects the calls that a rule or quota applies to.
 type Match struct {
-	// Tools must not be empty.
+	// Connector limits the match to one connector. Empty means any.
+	Connector string `json:"connector,omitempty"`
+	// Tools lists exact tool names, or "*" for every tool. It must not be empty.
 	Tools []string `json:"tools"`
 	// Groups limits the match to callers in any of these groups. Empty means everyone.
 	Groups []string `json:"groups,omitempty"`
@@ -44,6 +49,9 @@ type Rule struct {
 	ID       string   `json:"id"`
 	Category Category `json:"category"`
 	Effect   Effect   `json:"effect"`
+	// Grants marks a pack rule, which can make a tool usable. An approval rule
+	// without it comes from a guardrail or override and only tightens access.
+	Grants bool `json:"grants,omitempty"`
 	Match
 	Reason string `json:"reason,omitempty"`
 }

@@ -60,9 +60,11 @@ Strict Chain of Responsibility order:
 
 * **Effect precedence:** `Explicit DENY` > `REQUIRE_APPROVAL` > `ALLOW` > `Default DENY`. `REQUIRE_APPROVAL` is a conditional allow, so it needs no separate `ALLOW` rule.
 * This match comes before quota and approval, so a call no rule permits never reserves budget or asks a person to approve it.
+* **Only Packs grant access:** an `ALLOW` or `REQUIRE_APPROVAL` rule makes a tool usable only when it comes from a Pack. In Org Guardrails and Agent overrides, `ALLOW` is rejected and `REQUIRE_APPROVAL` only adds an approval step to tools that a Pack already grants.
+* **Connector scope:** every Pack rule applies to one connector, its own or the Pack's default, so two connectors with the same tool name never share a grant.
 * **Several packs on one agent:** the strictest effect wins and every matching quota applies.
 * **`tools/list` visibility:** a tool is hidden if an unconditional `DENY` (empty `when`) matches it, if no `ALLOW` or `REQUIRE_APPROVAL` rule matches it, or if it is not approved in `ztg.lock.json`. A `DENY` that depends on arguments leaves the tool visible.
-* **Rule evaluation errors fail closed:** `when` is evaluated only after the tool and subject match. If it cannot be evaluated, the call is denied with `status: "RULE_EVAL_ERROR"` and `retryable_with_modification: true`, naming the missing field without exposing CEL internals. Rules must guard optional fields with `has(args.field)`.
+* **Rule evaluation errors fail closed:** `when` is evaluated only after the tool and subject match. If it cannot be evaluated, the call is denied with `status: "RULE_EVAL_ERROR"` and `retryable_with_modification: true`, naming the missing field without exposing CEL internals. Rules must guard optional fields with `has(args.field)`. Arguments with duplicate JSON keys are rejected, because an upstream could read them differently.
 * Supports **Shadow Mode** (observe-only logging) and **Enforce Mode** per Agent.
 * All policy denials return a valid MCP JSON-RPC response (`isError: true`) containing a structured `GracefulDenyPayload` (`status`, `audit_id`, `retryable_with_modification`, `violations`) so clients like Claude Code, Hermes, and n8n self-correct or halt cleanly without crashing.
 
@@ -98,10 +100,16 @@ Any newly discovered upstream MCP tool not yet approved in `ztg.lock.json` is au
 
 ### 5.1 Policy & Kill-Switch Invalidation (Zero DB on Hot Path)
 1. **ACID Outbox:** `ztg-control` increments `tenant_policy_state.active_version` (`SELECT ... FOR UPDATE`), compiles and signs the Ed25519 `PolicyBundle` (including lease TTL), and inserts into `policy_versions` (or `revocations`) + `outbox_events` in one Postgres transaction.
-2. **Distributed Relay:** Every `ztg-control` replica polls `outbox_events` with `FOR UPDATE SKIP LOCKED` and executes a Redis Lua script, touching only `ztg:{tid}:*` keys, that updates `ztg:{tid}:bundle:latest` **only if `new_version > current_version`**. It then issues a separate `XADD ztg:events:policy MAXLEN ~ 10000`, and only after that marks the outbox row published. Keeping the `XADD` out of the script avoids cross-slot Lua errors. If a relay crashes between the two steps, the retry finds `new_version == current_version` and must still `XADD`; consumers ignore duplicates by version.
-3. **Replayable Consumption & Atomic Swap:** Each `ztg-runtime` replica maintains its own `XREAD` cursor, rejects downgrades (`event.Version <= local.Version`), verifies the Ed25519 signature, compiles CEL, and swaps `atomic.Pointer[CompiledBundle]`.
+2. **Distributed Relay:** Every `ztg-control` replica polls `outbox_events` with `FOR UPDATE SKIP LOCKED` and executes a Redis Lua script, touching only `ztg:{tid}:*` keys, that updates `ztg:{tid}:bundle:latest` **only if the new bundle passes the acceptance rule below**. It then issues a separate `XADD ztg:events:policy MAXLEN ~ 10000`, and only after that marks the outbox row published. Keeping the `XADD` out of the script avoids cross-slot Lua errors. If a relay crashes between the two steps, the retry finds `new_version == current_version` and must still `XADD`; consumers ignore duplicates by version.
+3. **Replayable Consumption & Atomic Swap:** Each `ztg-runtime` replica maintains its own `XREAD` cursor, verifies the Ed25519 signature first, applies the acceptance rule below, compiles CEL, and swaps `atomic.Pointer[CompiledBundle]`.
 4. **Anti-Entropy Safety Net:** Every 30s (with jitter), each runtime checks version hashes against Redis / `ztg-control` (`/internal/v1/bundles/versions`) to self-heal after cold boots or Redis flushes.
 5. **Kill-Switch:** Propagated via `ztg:events:killswitch` (< 2ms to runtime RAM) **and** checked inside the atomic Redis Lua quota script (`HEXISTS ztg:{tid}:revoked`) for zero propagation window on financial writes.
+6. **Acceptance Rule & Lease Renewal:** the Redis Lua guard and `ztg-runtime` both accept a bundle only if `new.version > cur.version`, or if `new.version == cur.version && new.policy_sha256 == cur.policy_sha256 && new.lease_expires_at > cur.lease_expires_at`.
+   * `policy_sha256` covers the policy without its lease times and is copied unchanged on renewal. The signature covers both the hash and the expiry.
+   * Redis cannot check Ed25519 signatures, so `ztg-control` verifies the bundle before calling the script, and every runtime verifies it again.
+   * A renewal only extends the lease. The runtime does not recompile CEL, and nothing is added to `active_version`, `policy_versions` or `audit_logs`.
+   * **Push:** `ztg-control` re-signs and refreshes a bundle once less than half of its lease remains. **Pull:** `/internal/v1/bundles/*` re-signs on demand, so a polling runtime always gets a fresh lease.
+   * The guard is idempotent: when several `ztg-control` replicas renew at once, the longest lease wins and the rest do nothing.
 
 ### 5.2 Delegation Tokens & `context_taint`
 * **Agent Tokens:** Revocable, agent-scoped RFC 8693 Ed25519 JWTs locked to one `agent_id`. Default TTL is **30 days** (`2592000`s) for static MCP client configs (`claude mcp add`, n8n), configurable from **15m to 90d** per agent, with 1-click Rotate/Revoke and instant revocation checks on every call.
