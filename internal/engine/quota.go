@@ -1,0 +1,91 @@
+package engine
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/authreins/ztg/pkg/contracts"
+)
+
+var (
+	// ErrCoordUnavailable means Redis did not answer, so it is unknown whether the
+	// operation took effect.
+	ErrCoordUnavailable = errors.New("coordination store is unavailable")
+	// ErrCoordUninitialized means Redis lost this tenant's data and ztg-control has not
+	// restored it yet.
+	ErrCoordUninitialized = errors.New("coordination store is not initialized for this tenant")
+	// ErrRevoked means the tenant, the agent or its token was switched off.
+	ErrRevoked = errors.New("agent is revoked")
+	// ErrNotReserved means the reservation is unknown, settled, expired or already sent,
+	// so the call must not be sent.
+	ErrNotReserved = errors.New("reservation does not allow this")
+)
+
+// QuotaError lists the quotas that have no room for a call.
+type QuotaError struct{ RuleIDs []string }
+
+func (e *QuotaError) Error() string { return "quota exceeded: " + strings.Join(e.RuleIDs, ", ") }
+
+// ConflictError stops a write that may repeat an identical one.
+type ConflictError struct {
+	// Earlier and AuditID identify the first call.
+	Earlier contracts.ReservationID
+	AuditID contracts.AuditID
+	// Running is true while the first call is being sent, and false when its outcome is
+	// in doubt.
+	Running bool
+}
+
+func (e *ConflictError) Error() string {
+	if e.Running {
+		return fmt.Sprintf("an identical call is still running as reservation %s", e.Earlier)
+	}
+	return fmt.Sprintf("the outcome of an identical call is in doubt, reservation %s", e.Earlier)
+}
+
+// ReserveRequest sets budget aside for one call.
+type ReserveRequest struct {
+	ID      contracts.ReservationID
+	AuditID contracts.AuditID
+	Tenant  contracts.TenantID
+	Agent   contracts.AgentID
+	Token   contracts.TokenID
+
+	Connector  string
+	Tool       string
+	ArgsSHA256 string
+	// Write is true for anything that is not surely a read.
+	Write bool
+	// RetrySafe comes from the Connector Profile.
+	RetrySafe bool
+
+	// Quotas are the ones that apply to this call. Amount is required if any of them
+	// caps money.
+	Quotas []contracts.Quota
+	Amount *contracts.Cents
+	// Hold is how long the budget waits for the call to be sent, such as for approval.
+	Hold time.Duration
+}
+
+// Reserved is a call that may go ahead.
+type Reserved struct {
+	// ID differs from the requested one when Retry is set: the call is then a safe
+	// repeat of an earlier one and must use that one's idempotency key.
+	ID    contracts.ReservationID
+	Retry bool
+}
+
+// SendRequest marks a reserved call as sent, right before it goes out.
+type SendRequest struct {
+	ID     contracts.ReservationID
+	Tenant contracts.TenantID
+	Agent  contracts.AgentID
+	Token  contracts.TokenID
+	// Timeout is how long the call may run before its outcome counts as in doubt.
+	Timeout time.Duration
+}
+
+// IdempotencyKey is the key that the vendor sees for a reservation.
+func IdempotencyKey(id contracts.ReservationID) string { return "ztg_res_" + id.String() }

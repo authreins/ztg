@@ -16,7 +16,7 @@ check: vet lint boundaries sqlc-check test-race
 
 # Everything that needs no Docker. Run the full check before committing.
 check-unit: vet lint boundaries sqlc-check
-	go test -race -count=1 $$(go list ./... | grep -v /internal/store/postgres)
+	go test -race -count=1 $$(go list ./... | grep -v -e /internal/store/postgres -e /internal/bus/redis)
 
 vet:
 	go vet ./...
@@ -34,7 +34,8 @@ boundaries:
 sqlc-check:
 	$(GO_TOOL) github.com/sqlc-dev/sqlc/cmd/sqlc@$(SQLC_VERSION) diff
 
-# The store tests use the dev Postgres, each run in a database of its own.
+# The store tests use the dev Postgres, each run in a database of its own. The bus tests
+# use the dev Redis, each test with a tenant of its own.
 test-race: dev-up
 	go test -race -count=1 ./...
 

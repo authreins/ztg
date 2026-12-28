@@ -68,6 +68,10 @@ func TestEnumText(t *testing.T) {
 		{"interactive", TriggerInteractive, new(Trigger)},
 		{"cron", TriggerCron, new(Trigger)},
 		{"webhook", TriggerWebhook, new(Trigger)},
+		{"RESERVED", StateReserved, new(ReservationState)},
+		{"COMMITTED", StateCommitted, new(ReservationState)},
+		{"RELEASED", StateReleased, new(ReservationState)},
+		{"IN_DOUBT", StateInDoubt, new(ReservationState)},
 	}
 	for _, tt := range tests {
 		t.Run(tt.text, func(t *testing.T) {
@@ -91,7 +95,7 @@ func TestEnumText(t *testing.T) {
 }
 
 func TestUnsetIdentityEnumsDoNotMarshal(t *testing.T) {
-	for _, v := range []encoding.TextMarshaler{CallerMode(0), Trigger(0), Category(0), SecretProvider(0), Effect(200)} {
+	for _, v := range []encoding.TextMarshaler{CallerMode(0), Trigger(0), Category(0), SecretProvider(0), ReservationState(0), Effect(200)} {
 		if b, err := v.MarshalText(); err == nil {
 			t.Errorf("%T(%v) marshalled to %q, want an error", v, v, b)
 		}

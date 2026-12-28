@@ -42,6 +42,22 @@ UPDATE audit_heads SET seq = $2, row_hash = $3 WHERE tenant_id = $1;
 SELECT seq, prev_hash, row_hash, payload, row_sig FROM audit_logs
 WHERE tenant_id = $1 AND seq > sqlc.arg(after_seq) ORDER BY seq LIMIT sqlc.arg(max_rows);
 
+-- Events can arrive twice or out of order. A commit is proof that the call happened, so it
+-- always wins. Nothing else changes a reservation that has left RESERVED: only
+-- ReconcileReservation releases one in doubt.
+-- name: UpsertReservation :exec
+INSERT INTO quota_reservations AS r (tenant_id, id, audit_id, agent_id, connector, tool_name, args_sha256, is_write, amount_cents, currency, quotas, state, sent_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+ON CONFLICT (tenant_id, id) DO UPDATE SET
+    state = CASE WHEN r.state = 'RESERVED' OR EXCLUDED.state = 'COMMITTED' THEN EXCLUDED.state ELSE r.state END,
+    sent_at = GREATEST(r.sent_at, EXCLUDED.sent_at),
+    quotas = r.quotas || EXCLUDED.quotas,
+    updated_at = now();
+
+-- name: ReconcileReservation :execrows
+UPDATE quota_reservations SET state = sqlc.arg(state), updated_at = now()
+WHERE tenant_id = $1 AND id = $2 AND state = 'IN_DOUBT';
+
 -- name: LockUnpublishedEvents :many
 SELECT id, tenant_id, topic, payload FROM outbox_events
 WHERE published_at IS NULL ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED;

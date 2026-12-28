@@ -16,6 +16,8 @@ import (
 const (
 	TopicPolicy     = "policy"
 	TopicKillSwitch = "killswitch"
+	// TopicReservation carries a Reconciliation.
+	TopicReservation = "reservation"
 )
 
 // Event is one change that the runtimes must hear about.

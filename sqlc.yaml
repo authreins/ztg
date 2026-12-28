@@ -16,6 +16,16 @@ sql:
             go_type: github.com/authreins/ztg/pkg/contracts.TenantID
           - column: policy_packs.id
             go_type: github.com/authreins/ztg/pkg/contracts.PackID
+          - column: quota_reservations.id
+            go_type: github.com/authreins/ztg/pkg/contracts.ReservationID
+          - column: quota_reservations.audit_id
+            go_type: github.com/authreins/ztg/pkg/contracts.AuditID
+          - column: quota_reservations.agent_id
+            go_type: github.com/authreins/ztg/pkg/contracts.AgentID
+          - column: quota_reservations.amount_cents
+            go_type: { import: github.com/authreins/ztg/pkg/contracts, type: Cents, pointer: true }
+          - column: quota_reservations.sent_at
+            go_type: { import: time, type: Time, pointer: true }
           - column: audit_logs.event_id
             go_type: github.com/authreins/ztg/pkg/contracts.AuditID
           - column: audit_logs.occurred_at

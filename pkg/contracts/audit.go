@@ -22,4 +22,23 @@ type AuditEvent struct {
 	RuleIDs       []string        `json:"rule_ids,omitempty"`
 	PolicyVersion int64           `json:"policy_version"`
 	OccurredAt    time.Time       `json:"occurred_at"`
+	// Reservation is set if the call reserved quota, and says where that stands now.
+	Reservation *Reservation `json:"reservation,omitempty"`
+}
+
+// Reservation is the budget that one call holds. Its agent, tool and arguments are those
+// of the event that carries it.
+type Reservation struct {
+	ID ReservationID `json:"id"`
+	// AuditID is the event of the decision that reserved it.
+	AuditID   AuditID          `json:"audit_id"`
+	Connector string           `json:"connector"`
+	Write     bool             `json:"write"`
+	State     ReservationState `json:"state"`
+	Amount    *Cents           `json:"amount_cents,omitempty"`
+	Currency  string           `json:"currency,omitempty"`
+	// Quotas maps "agent:<rule>" or "org:<rule>" to that quota's window in seconds.
+	Quotas map[string]int64 `json:"quotas,omitempty"`
+	// SentAt is when the call was last sent, and nil if it was not.
+	SentAt *time.Time `json:"sent_at,omitempty"`
 }

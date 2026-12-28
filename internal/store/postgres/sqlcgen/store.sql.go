@@ -267,6 +267,25 @@ func (q *Queries) MarkPublished(ctx context.Context, ids []int64) error {
 	return err
 }
 
+const reconcileReservation = `-- name: ReconcileReservation :execrows
+UPDATE quota_reservations SET state = $3, updated_at = now()
+WHERE tenant_id = $1 AND id = $2 AND state = 'IN_DOUBT'
+`
+
+type ReconcileReservationParams struct {
+	TenantID contracts.TenantID
+	ID       contracts.ReservationID
+	State    string
+}
+
+func (q *Queries) ReconcileReservation(ctx context.Context, arg ReconcileReservationParams) (int64, error) {
+	result, err := q.db.Exec(ctx, reconcileReservation, arg.TenantID, arg.ID, arg.State)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const setActiveVersion = `-- name: SetActiveVersion :exec
 UPDATE tenant_policy_state SET active_version = $2 WHERE tenant_id = $1
 `
@@ -293,5 +312,53 @@ type SetAuditHeadParams struct {
 
 func (q *Queries) SetAuditHead(ctx context.Context, arg SetAuditHeadParams) error {
 	_, err := q.db.Exec(ctx, setAuditHead, arg.TenantID, arg.Seq, arg.RowHash)
+	return err
+}
+
+const upsertReservation = `-- name: UpsertReservation :exec
+INSERT INTO quota_reservations AS r (tenant_id, id, audit_id, agent_id, connector, tool_name, args_sha256, is_write, amount_cents, currency, quotas, state, sent_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+ON CONFLICT (tenant_id, id) DO UPDATE SET
+    state = CASE WHEN r.state = 'RESERVED' OR EXCLUDED.state = 'COMMITTED' THEN EXCLUDED.state ELSE r.state END,
+    sent_at = GREATEST(r.sent_at, EXCLUDED.sent_at),
+    quotas = r.quotas || EXCLUDED.quotas,
+    updated_at = now()
+`
+
+type UpsertReservationParams struct {
+	TenantID    contracts.TenantID
+	ID          contracts.ReservationID
+	AuditID     contracts.AuditID
+	AgentID     contracts.AgentID
+	Connector   string
+	ToolName    string
+	ArgsSha256  string
+	IsWrite     bool
+	AmountCents *contracts.Cents
+	Currency    string
+	Quotas      []byte
+	State       string
+	SentAt      *time.Time
+}
+
+// Events can arrive twice or out of order. A commit is proof that the call happened, so it
+// always wins. Nothing else changes a reservation that has left RESERVED: only
+// ReconcileReservation releases one in doubt.
+func (q *Queries) UpsertReservation(ctx context.Context, arg UpsertReservationParams) error {
+	_, err := q.db.Exec(ctx, upsertReservation,
+		arg.TenantID,
+		arg.ID,
+		arg.AuditID,
+		arg.AgentID,
+		arg.Connector,
+		arg.ToolName,
+		arg.ArgsSha256,
+		arg.IsWrite,
+		arg.AmountCents,
+		arg.Currency,
+		arg.Quotas,
+		arg.State,
+		arg.SentAt,
+	)
 	return err
 }

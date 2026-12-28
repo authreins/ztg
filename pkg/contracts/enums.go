@@ -103,6 +103,25 @@ var secretProviderNames = []string{"", "aws_secrets_manager", "local_env", "mock
 func (p SecretProvider) MarshalText() ([]byte, error)  { return enumText(secretProviderNames, p) }
 func (p *SecretProvider) UnmarshalText(b []byte) error { return parseEnum(secretProviderNames, p, b) }
 
+// ReservationState is how far a reserved call has got. The zero value is invalid.
+type ReservationState uint8
+
+const (
+	// StateReserved means the call was not sent, or is running now.
+	StateReserved ReservationState = iota + 1
+	StateCommitted
+	StateReleased
+	// StateInDoubt means the call may or may not have happened.
+	StateInDoubt
+)
+
+var reservationStateNames = []string{"", "RESERVED", "COMMITTED", "RELEASED", "IN_DOUBT"}
+
+func (s ReservationState) MarshalText() ([]byte, error) { return enumText(reservationStateNames, s) }
+func (s *ReservationState) UnmarshalText(b []byte) error {
+	return parseEnum(reservationStateNames, s, b)
+}
+
 // enumText and parseEnum treat an empty name as an invalid value.
 func enumText[E ~uint8](names []string, e E) ([]byte, error) {
 	if int(e) >= len(names) || names[e] == "" {

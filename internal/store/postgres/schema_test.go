@@ -91,6 +91,7 @@ func TestGrants(t *testing.T) {
 		"ztg_app outbox_events INSERT",
 		"ztg_app policy_packs DELETE INSERT SELECT UPDATE",
 		"ztg_app policy_versions INSERT SELECT",
+		"ztg_app quota_reservations INSERT SELECT UPDATE",
 		"ztg_app revocations INSERT SELECT UPDATE(lifted_at)",
 		"ztg_app tenant_policy_state INSERT SELECT UPDATE",
 		"ztg_app tenants INSERT SELECT UPDATE(name,status)",
@@ -344,6 +345,7 @@ func TestTenantIsolation(t *testing.T) {
 				`INSERT INTO outbox_events (tenant_id, topic, payload, published_at) VALUES ($1, 'policy', '', now())`,
 				`INSERT INTO hitl_tickets (tenant_id, id, agent_id, connector, tool_name, args_sha256, reservation_id, expires_at) VALUES ($1, $1, $1, 'c', 't', repeat('0', 64), $1, now())`,
 				`INSERT INTO revocations (tenant_id, id, scope) VALUES ($1, $1, 'tenant')`,
+				`INSERT INTO quota_reservations (tenant_id, id, audit_id, agent_id, connector, tool_name, args_sha256, is_write, quotas, state) VALUES ($1, $1, $1, $1, 'c', 't', repeat('0', 64), true, '{}', 'RESERVED')`,
 				`INSERT INTO audit_logs (tenant_id, event_id, occurred_at, seq, prev_hash, row_hash, payload, row_sig, kid) VALUES ($1, $1, '2026-12-28', 1, sha256(''), sha256(''), '', sha512(''), 'k')`,
 			} {
 				if _, err := tx.Exec(t.Context(), sql, id); err != nil {
@@ -373,7 +375,7 @@ func TestTenantIsolation(t *testing.T) {
 	}
 	tables := queryStrings(t, admin, `SELECT relname::text FROM pg_class WHERE relnamespace = 'public'::regnamespace
 		AND relkind IN ('r', 'p') AND NOT relispartition AND relname <> 'schema_migrations' ORDER BY relname`)
-	if len(tables) < 13 {
+	if len(tables) < 14 {
 		t.Fatalf("found only %d tables: %v", len(tables), tables)
 	}
 	for _, table := range tables {
@@ -429,7 +431,7 @@ func TestTenantIsolation(t *testing.T) {
 	}
 	for _, sql := range []string{
 		"UPDATE audit_logs SET payload = ''", "DELETE FROM audit_logs", "TRUNCATE audit_logs", "SELECT * FROM audit_logs_default",
-		"UPDATE policy_versions SET payload = ''", "DELETE FROM policy_versions", "SELECT * FROM outbox_events",
+		"UPDATE policy_versions SET payload = ''", "DELETE FROM policy_versions", "DELETE FROM quota_reservations", "SELECT * FROM outbox_events",
 		"UPDATE tenants SET aws_external_id = gen_random_uuid()", "SELECT * FROM schema_migrations",
 		"ALTER TABLE users DISABLE ROW LEVEL SECURITY", "CREATE TABLE x ()", "SET ROLE ztg_outbox_relay",
 	} {

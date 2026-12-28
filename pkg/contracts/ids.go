@@ -15,29 +15,33 @@ var ErrInvalidID = errors.New("invalid ID")
 type ID[kind any] struct{ u uuid.UUID }
 
 type (
-	tenantKind struct{}
-	agentKind  struct{}
-	auditKind  struct{}
-	packKind   struct{}
-	tokenKind  struct{}
+	tenantKind      struct{}
+	agentKind       struct{}
+	auditKind       struct{}
+	packKind        struct{}
+	tokenKind       struct{}
+	reservationKind struct{}
 
-	TenantID = ID[tenantKind]
-	AgentID  = ID[agentKind]
-	AuditID  = ID[auditKind]
-	PackID   = ID[packKind]
-	TokenID  = ID[tokenKind]
+	TenantID      = ID[tenantKind]
+	AgentID       = ID[agentKind]
+	AuditID       = ID[auditKind]
+	PackID        = ID[packKind]
+	TokenID       = ID[tokenKind]
+	ReservationID = ID[reservationKind]
 )
 
-func NewTenantID() TenantID { return TenantID{uuid.NewV7()} }
-func NewAgentID() AgentID   { return AgentID{uuid.NewV7()} }
-func NewAuditID() AuditID   { return AuditID{uuid.NewV7()} }
-func NewPackID() PackID     { return PackID{uuid.NewV7()} }
-func NewTokenID() TokenID   { return TokenID{uuid.NewV7()} }
+func NewTenantID() TenantID           { return TenantID{uuid.NewV7()} }
+func NewAgentID() AgentID             { return AgentID{uuid.NewV7()} }
+func NewAuditID() AuditID             { return AuditID{uuid.NewV7()} }
+func NewPackID() PackID               { return PackID{uuid.NewV7()} }
+func NewReservationID() ReservationID { return ReservationID{uuid.NewV7()} }
+func NewTokenID() TokenID             { return TokenID{uuid.NewV7()} }
 
-func ParseTenantID(s string) (TenantID, error) { return parseID[tenantKind](s) }
-func ParseAgentID(s string) (AgentID, error)   { return parseID[agentKind](s) }
-func ParseAuditID(s string) (AuditID, error)   { return parseID[auditKind](s) }
-func ParseTokenID(s string) (TokenID, error)   { return parseID[tokenKind](s) }
+func ParseTenantID(s string) (TenantID, error)           { return parseID[tenantKind](s) }
+func ParseAgentID(s string) (AgentID, error)             { return parseID[agentKind](s) }
+func ParseAuditID(s string) (AuditID, error)             { return parseID[auditKind](s) }
+func ParseReservationID(s string) (ReservationID, error) { return parseID[reservationKind](s) }
+func ParseTokenID(s string) (TokenID, error)             { return parseID[tokenKind](s) }
 
 // parseID accepts only the canonical lowercase form. uuid.Parse also takes braces,
 // URNs and undashed input, which would give one tenant several spellings.

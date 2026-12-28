@@ -22,7 +22,9 @@ import (
 var (
 	ErrSlugTaken      = errors.New("tenant slug is already taken")
 	ErrTenantNotFound = errors.New("tenant not found")
-	ErrPackExists     = errors.New("a policy pack with this name already exists")
+	// ErrNotInDoubt means a reservation is unknown, or its outcome is already settled.
+	ErrNotInDoubt = errors.New("reservation is not in doubt")
+	ErrPackExists = errors.New("a policy pack with this name already exists")
 	// ErrUnsafeRole means the connection would ignore row-level security.
 	ErrUnsafeRole = errors.New("database role bypasses row-level security")
 )
@@ -183,7 +185,8 @@ func (s *Store) PublishPolicy(ctx context.Context, build func(q *sqlcgen.Queries
 }
 
 // AppendAudit adds an event to the tenant's audit chain. An event that is already there
-// is skipped, because the audit stream can deliver one twice.
+// is skipped, because the audit stream can deliver one twice. The event's reservation is
+// saved in the same transaction.
 //
 // shortcut: one transaction per event, revisit when one tenant's audit stream lags.
 func (s *Store) AppendAudit(ctx context.Context, key ed25519.PrivateKey, kid string, e contracts.AuditEvent) error {
@@ -206,8 +209,67 @@ func (s *Store) AppendAudit(ctx context.Context, key ed25519.PrivateKey, kid str
 		if added == 0 {
 			return nil
 		}
+		if e.Reservation != nil {
+			if err := upsertReservation(ctx, q, e); err != nil {
+				return fmt.Errorf("save reservation: %w", err)
+			}
+		}
 		if err := q.SetAuditHead(ctx, sqlcgen.SetAuditHeadParams{TenantID: id, Seq: row.Seq, RowHash: row.Hash[:]}); err != nil {
 			return fmt.Errorf("move audit chain head: %w", err)
+		}
+		return nil
+	})
+}
+
+func upsertReservation(ctx context.Context, q *sqlcgen.Queries, e contracts.AuditEvent) error {
+	r := e.Reservation
+	state, err := r.State.MarshalText()
+	if err != nil {
+		return err
+	}
+	quotas := []byte("{}")
+	if len(r.Quotas) > 0 {
+		if quotas, err = json.Marshal(r.Quotas); err != nil {
+			return err
+		}
+	}
+	return q.UpsertReservation(ctx, sqlcgen.UpsertReservationParams{
+		TenantID: e.TenantID, ID: r.ID, AuditID: r.AuditID, AgentID: e.AgentID, Connector: r.Connector, ToolName: e.Tool,
+		ArgsSha256: e.ArgsSHA256, IsWrite: r.Write, AmountCents: r.Amount, Currency: r.Currency, Quotas: quotas, State: string(state), SentAt: r.SentAt,
+	})
+}
+
+// Reconciliation tells the bus how a call in doubt turned out.
+type Reconciliation struct {
+	ID    contracts.ReservationID    `json:"id"`
+	State contracts.ReservationState `json:"state"`
+}
+
+// ReconcileReservation ends a call in doubt, once someone has found out whether it
+// happened, and queues the change for Redis. Of several attempts only the first succeeds.
+func (s *Store) ReconcileReservation(ctx context.Context, id contracts.ReservationID, happened bool) error {
+	r := Reconciliation{ID: id, State: contracts.StateReleased}
+	if happened {
+		r.State = contracts.StateCommitted
+	}
+	state, err := r.State.MarshalText()
+	if err != nil {
+		return err
+	}
+	event, err := json.Marshal(r)
+	if err != nil {
+		return err
+	}
+	return s.InTenant(ctx, func(tenantID contracts.TenantID, q *sqlcgen.Queries) error {
+		n, err := q.ReconcileReservation(ctx, sqlcgen.ReconcileReservationParams{TenantID: tenantID, ID: id, State: string(state)})
+		if err != nil {
+			return fmt.Errorf("reconcile reservation: %w", err)
+		}
+		if n == 0 {
+			return ErrNotInDoubt
+		}
+		if err := q.InsertOutboxEvent(ctx, sqlcgen.InsertOutboxEventParams{TenantID: tenantID, Topic: TopicReservation, Payload: event}); err != nil {
+			return fmt.Errorf("queue reconciliation: %w", err)
 		}
 		return nil
 	})

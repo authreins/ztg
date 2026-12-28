@@ -353,3 +353,167 @@ func TestRelay(t *testing.T) {
 		t.Errorf("Publish after the crash = %d, %v, want the event again", n, err)
 	}
 }
+
+func TestReservations(t *testing.T) {
+	s := openStore(t)
+	admin := connectAs(t, testURL)
+	const (
+		reserved, committed = contracts.StateReserved, contracts.StateCommitted
+		released, inDoubt   = contracts.StateReleased, contracts.StateInDoubt
+	)
+	// Each case applies its states in order, one event each.
+	for name, tt := range map[string]struct {
+		states []contracts.ReservationState
+		want   string
+	}{
+		"held":                       {[]contracts.ReservationState{reserved}, "RESERVED"},
+		"committed":                  {[]contracts.ReservationState{reserved, committed}, "COMMITTED"},
+		"released":                   {[]contracts.ReservationState{reserved, released}, "RELEASED"},
+		"in doubt":                   {[]contracts.ReservationState{reserved, inDoubt}, "IN_DOUBT"},
+		"retry succeeded":            {[]contracts.ReservationState{reserved, inDoubt, committed}, "COMMITTED"},
+		"a retry never releases":     {[]contracts.ReservationState{reserved, inDoubt, released}, "IN_DOUBT"},
+		"commit arrives first":       {[]contracts.ReservationState{committed, reserved, inDoubt, released}, "COMMITTED"},
+		"release arrives first":      {[]contracts.ReservationState{released, reserved, inDoubt}, "RELEASED"},
+		"proof beats a wrong answer": {[]contracts.ReservationState{released, committed}, "COMMITTED"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			id, ctx := newTenant(t, s)
+			amount := contracts.Cents(1<<52 - 1)
+			r := contracts.Reservation{
+				ID: contracts.NewReservationID(), AuditID: contracts.NewAuditID(), Connector: "stripe-api", Write: true, Amount: &amount, Currency: "USD",
+			}
+			agent := contracts.NewAgentID()
+			for i, state := range tt.states {
+				r.State, r.SentAt = state, nil
+				if state != reserved {
+					r.SentAt = new(now.Add(-time.Duration(i) * time.Minute)) // the first is the latest
+				}
+				r.Quotas = map[string]int64{"org:all": 86400, "agent:" + string(rune('a'+i)): 60}
+				e := contracts.AuditEvent{
+					ID: contracts.NewAuditID(), TenantID: id, AgentID: agent, Trigger: contracts.TriggerCron, Tool: "refund",
+					ArgsSHA256: "00000000000000000000000000000000000000000000000000000000000000ab", OccurredAt: now, Reservation: &r,
+				}
+				for range 2 {
+					if err := s.AppendAudit(ctx, testKey, "kid-1", e); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			var state string
+			var same bool
+			var sent *time.Time
+			var quotas map[string]int64
+			if err := admin.QueryRow(t.Context(), `SELECT state, sent_at, quotas,
+					audit_id = $3 AND agent_id = $4 AND connector = 'stripe-api' AND tool_name = 'refund' AND right(args_sha256, 2) = 'ab'
+					AND is_write AND amount_cents = $5 AND currency = 'USD'
+				FROM quota_reservations WHERE tenant_id = $1 AND id = $2`, id, r.ID, r.AuditID, agent, amount).Scan(&state, &sent, &quotas, &same); err != nil {
+				t.Fatal(err)
+			}
+			if state != tt.want || !same || len(quotas) != len(tt.states)+1 || quotas["org:all"] != 86400 {
+				t.Errorf("state %s, same call %t, quotas %v; want %s", state, same, quotas, tt.want)
+			}
+			first := slices.IndexFunc(tt.states, func(s contracts.ReservationState) bool { return s != reserved })
+			if first < 0 {
+				if sent != nil {
+					t.Errorf("sent at %s, want never", sent)
+				}
+			} else if want := now.Add(-time.Duration(first) * time.Minute); sent == nil || !sent.Equal(want) {
+				t.Errorf("sent at %v, want the latest time %s", sent, want)
+			}
+		})
+	}
+}
+
+// A reservation that Postgres refuses must not leave its audit row behind, or the event
+// would count as a duplicate when it comes again.
+func TestAuditAndReservationTogether(t *testing.T) {
+	s := openStore(t)
+	id, ctx := newTenant(t, s)
+	e := contracts.AuditEvent{
+		ID: contracts.NewAuditID(), TenantID: id, AgentID: contracts.NewAgentID(), Trigger: contracts.TriggerCron, Tool: "refund", OccurredAt: now,
+		ArgsSHA256:  "0000000000000000000000000000000000000000000000000000000000000000",
+		Reservation: &contracts.Reservation{ID: contracts.NewReservationID(), AuditID: contracts.NewAuditID(), State: contracts.StateInDoubt},
+	}
+	if err := s.AppendAudit(ctx, testKey, "kid-1", e); err == nil {
+		t.Error("a call in doubt without a send time was accepted")
+	}
+	if rows, err := s.AuditRows(ctx, 0, 10); err != nil || len(rows) != 0 {
+		t.Errorf("%d audit rows, %v, want none", len(rows), err)
+	}
+	e.Reservation.SentAt = &now
+	if err := s.AppendAudit(ctx, testKey, "kid-1", e); err != nil {
+		t.Error(err)
+	}
+	if rows, err := s.AuditRows(ctx, 0, 10); err != nil || len(rows) != 1 {
+		t.Errorf("%d audit rows, %v, want 1", len(rows), err)
+	}
+}
+
+func TestReconcileReservation(t *testing.T) {
+	s := openStore(t)
+	admin := connectAs(t, testURL)
+	id, ctx := newTenant(t, s)
+	_, otherCtx := newTenant(t, s)
+	add := func(state contracts.ReservationState) contracts.ReservationID {
+		t.Helper()
+		r := contracts.Reservation{ID: contracts.NewReservationID(), AuditID: contracts.NewAuditID(), State: state, SentAt: &now}
+		if err := s.AppendAudit(ctx, testKey, "kid-1", contracts.AuditEvent{
+			ID: r.AuditID, TenantID: id, AgentID: contracts.NewAgentID(), Trigger: contracts.TriggerCron, Tool: "refund", OccurredAt: now,
+			ArgsSHA256: "0000000000000000000000000000000000000000000000000000000000000000", Reservation: &r,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return r.ID
+	}
+	check := func(r contracts.ReservationID, state string, events ...string) {
+		t.Helper()
+		var got string
+		if err := admin.QueryRow(t.Context(), "SELECT state FROM quota_reservations WHERE tenant_id = $1 AND id = $2", id, r).Scan(&got); err != nil || got != state {
+			t.Errorf("state = %s, %v, want %s", got, err, state)
+		}
+		queued := queryStrings(t, admin, `SELECT convert_from(payload, 'UTF8') FROM outbox_events
+			WHERE tenant_id = $1 AND topic = 'reservation' AND strpos(convert_from(payload, 'UTF8'), $2) > 0`, id, r.String())
+		if !slices.Equal(queued, events) {
+			t.Errorf("queued %v, want %v", queued, events)
+		}
+	}
+
+	for happened, want := range map[bool]string{true: "COMMITTED", false: "RELEASED"} {
+		r := add(contracts.StateInDoubt)
+		if err := s.ReconcileReservation(otherCtx, r, happened); !errors.Is(err, ErrNotInDoubt) {
+			t.Errorf("another tenant's attempt = %v, want ErrNotInDoubt", err)
+		}
+		check(r, "IN_DOUBT")
+		// Several people answer at once.
+		errs := make([]error, 8)
+		var wg sync.WaitGroup
+		for i := range errs {
+			wg.Go(func() { errs[i] = s.ReconcileReservation(ctx, r, happened) })
+		}
+		wg.Wait()
+		won := 0
+		for _, err := range errs {
+			if err == nil {
+				won++
+			} else if !errors.Is(err, ErrNotInDoubt) {
+				t.Error(err)
+			}
+		}
+		if won != 1 {
+			t.Errorf("%d attempts succeeded, want 1", won)
+		}
+		if err := s.ReconcileReservation(ctx, r, !happened); !errors.Is(err, ErrNotInDoubt) {
+			t.Errorf("a later change of mind = %v, want ErrNotInDoubt", err)
+		}
+		check(r, want, `{"id":"`+r.String()+`","state":"`+want+`"}`)
+	}
+	for _, state := range []contracts.ReservationState{contracts.StateReserved, contracts.StateCommitted, contracts.StateReleased} {
+		r := add(state)
+		if err := s.ReconcileReservation(ctx, r, false); !errors.Is(err, ErrNotInDoubt) {
+			t.Errorf("reconcile from state %d = %v, want ErrNotInDoubt", state, err)
+		}
+	}
+	if err := s.ReconcileReservation(ctx, contracts.NewReservationID(), true); !errors.Is(err, ErrNotInDoubt) {
+		t.Errorf("reconcile of nothing = %v, want ErrNotInDoubt", err)
+	}
+}
