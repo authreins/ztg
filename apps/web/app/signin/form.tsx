@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState, type SubmitEvent } from "react";
 import { Button } from "@/components/button";
 import { Field } from "@/components/field";
+import { Icon, type IconName } from "@/components/icon";
 import { Countdown } from "@/components/time";
 import { send, type ApiError } from "@/lib/api";
 
@@ -20,6 +21,7 @@ export function SignInForm({ first }: { first: boolean }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ApiError | null>(null);
   const [wait, setWait] = useState(0);
+  const [visible, setVisible] = useState(false);
 
   const locked = wait > 0;
   useEffect(() => {
@@ -50,41 +52,53 @@ export function SignInForm({ first }: { first: boolean }) {
   return (
     <>
       {/* post, so that a form sent before the script has loaded keeps the password out of the address. */}
-      <form method="post" onSubmit={submit} className="mt-7 flex max-w-[440px] flex-col gap-4.5 rounded-[22px] border border-border bg-card p-6 shadow-card">
+      <form method="post" onSubmit={submit} className="mt-8 flex flex-col gap-5">
         <div role="alert" className="empty:hidden">
           {locked ? (
-            <p className="rounded-[14px] bg-wait-soft px-4 py-3">
+            <Said icon="clock" tone="bg-wait-soft">
               Too many tries. You can try again in <Countdown seconds={wait} />
               <span className="sr-only">{Math.ceil((error?.retry_after_seconds ?? 0) / 60)} minutes</span>.
-            </p>
+            </Said>
           ) : (
             error &&
             error.code !== "TOO_MANY_TRIES" && (
-              <p className="rounded-[14px] bg-destructive-soft px-4 py-3">
+              <Said icon="alert" tone="bg-destructive-soft">
                 {error.message}
                 {error.code === "ALREADY_SET_UP" && (
                   <button type="button" onClick={() => router.refresh()} className="ml-1 font-medium underline underline-offset-3">
                     Go to sign-in
                   </button>
                 )}
-              </p>
+              </Said>
             )
           )}
         </div>
         {first && (
-          <Field name="code" aria-invalid={invalid === "code"} label="Setup code" hint="ztg-control prints it in its log when it starts. It stops working once there is an admin." autoComplete="off" autoCapitalize="characters" spellCheck={false} className="font-mono" />
+          <Field name="code" aria-invalid={invalid === "code"} label="Setup code" hint="ztg-control prints it in its log when it starts, after setup_code=" placeholder="ABCD-EFGH-JKLM" autoFocus autoComplete="off" autoCapitalize="characters" spellCheck={false} className={`${tall} font-mono tracking-[0.08em] uppercase placeholder:normal-case`} />
         )}
-        <Field name="email" aria-invalid={invalid === "email"} label="Email" type="email" autoComplete="username" />
-        <Field name="password" aria-invalid={invalid === "password"} label="Password" hint={first ? "At least 12 characters." : undefined} type="password" autoComplete={first ? "new-password" : "current-password"} />
-        <Button type="submit" look="primary" disabled={busy || locked}>
-          {first ? "Create the admin account" : "Sign in"}
+        <Field name="email" aria-invalid={invalid === "email"} label="Email" type="email" autoFocus={!first} autoComplete="username" placeholder="you@company.com" className={tall} />
+        <div className="relative">
+          <Field name="password" aria-invalid={invalid === "password"} label="Password" hint={first ? "At least 12 characters." : undefined} type={visible ? "text" : "password"} autoComplete={first ? "new-password" : "current-password"} className={`${tall} pr-13`} />
+          <button type="button" aria-label="Show the password" aria-pressed={visible} onClick={() => setVisible(!visible)} className="absolute top-7 right-1 grid size-11 place-items-center rounded-lg text-faint hover:text-foreground">
+            <Icon name={visible ? "hidden" : "eye"} />
+          </button>
+        </div>
+        <Button type="submit" look="primary" disabled={busy || locked} className="mt-1 min-h-13 w-full gap-2 text-base">
+          {busy ? "One moment…" : first ? "Create the admin account" : "Sign in"}
+          {!busy && <Icon name="arrow" className="size-4.5" />}
         </Button>
       </form>
-      {!first && (
-        <p className="mt-4.5 text-[13.5px] text-muted-foreground">
-          Lost your password? On the server, run <code className="font-mono">ztg-ctl reset-password</code>.
-        </p>
-      )}
     </>
+  );
+}
+
+const tall = "min-h-13 px-4";
+
+function Said({ icon, tone, children }: { icon: IconName; tone: string; children: React.ReactNode }) {
+  return (
+    <div className={`flex gap-3 rounded-xl px-4 py-3 ${tone}`}>
+      <Icon name={icon} className="mt-0.5 size-5" />
+      <p>{children}</p>
+    </div>
   );
 }

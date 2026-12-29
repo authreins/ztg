@@ -2,8 +2,9 @@
 
 import { useState, type SubmitEvent } from "react";
 import { Button } from "@/components/button";
-import { Pick, Select, Field, TextArea } from "@/components/field";
-import { Card, Note, Problem } from "@/components/ui";
+import { Field, Select, TextArea } from "@/components/field";
+import { Mark } from "@/components/logo";
+import { Card, Note, Outcome, Problem } from "@/components/ui";
 import { send, type ApiError } from "@/lib/api";
 import type { Simulated, Simulation } from "@/lib/types";
 
@@ -50,10 +51,13 @@ export function Simulate({ agents, connectors, changed }: { agents: string[]; co
   }
 
   return (
-    <Card title="Try a call">
-      <p className="text-muted-foreground">See what the rules would say. Nothing is sent, and limits that are used up already don’t count here.</p>
+    <section className="grid grid-cols-[minmax(0,1fr)] overflow-clip rounded-[24px] bg-canvas lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
       {/* An old answer must not stand next to a changed question. */}
-      <form method="post" onSubmit={submit} onChange={() => setAnswer(null)} className="flex flex-col gap-4">
+      <form method="post" onSubmit={submit} onChange={() => setAnswer(null)} className="flex flex-col gap-4.5 p-5 sm:p-7">
+        <div>
+          <h2 className="text-lg font-semibold tracking-[-0.015em]">Try a call</h2>
+          <p className="text-[14.5px] text-muted-foreground">Nothing is sent. Limits that are used up already don’t count here.</p>
+        </div>
         <div className="grid gap-4 sm:grid-cols-2">
           <Select name="agent" label="Agent">
             {agents.map((a) => (
@@ -75,8 +79,13 @@ export function Simulate({ agents, connectors, changed }: { agents: string[]; co
               <option key={c.slug}>{c.slug}</option>
             ))}
           </Select>
+          <Field name="tool" label="Tool" list="tools" value={tool} onChange={(event) => setTool(event.target.value)} autoComplete="off" className="font-mono text-[14px]" />
+          <Select name="sim_trigger" label="Started by">
+            <option value="interactive">A person</option>
+            <option value="cron">A schedule</option>
+            <option value="webhook">Another system</option>
+          </Select>
         </div>
-        <Field name="tool" label="Tool" list="tools" value={tool} onChange={(event) => setTool(event.target.value)} autoComplete="off" className="font-mono" />
         <datalist id="tools">
           {connectors
             .find((c) => c.slug === connector)
@@ -84,26 +93,32 @@ export function Simulate({ agents, connectors, changed }: { agents: string[]; co
               <option key={t} value={t} />
             ))}
         </datalist>
-        <TextArea name="args" label="Arguments" hint="JSON. Stripe counts amounts in cents, so 25000 is $250.00." rows={8} value={args} onChange={(event) => setArgs(event.target.value)} />
-        <Select name="sim_trigger" label="Started by">
-          <option value="interactive">A person at a keyboard</option>
-          <option value="cron">A schedule</option>
-          <option value="webhook">Another system</option>
-        </Select>
-        <Pick type="checkbox" name="tainted" label="The agent just read untrusted content" />
-        <div>
-          <Button type="submit" disabled={busy}>
+        <TextArea name="args" label="Arguments" hint="JSON. Stripe counts amounts in cents, so 25000 is $250.00." rows={7} value={args} onChange={(event) => setArgs(event.target.value)} />
+        <div className="flex flex-wrap items-center justify-between gap-x-5 gap-y-4">
+          <label className="flex min-h-10 cursor-pointer items-center gap-3 text-[14.5px]">
+            <input type="checkbox" name="tainted" className="size-4.5 accent-primary" />
+            The agent just read untrusted content
+          </label>
+          <Button type="submit" look="primary" disabled={busy}>
             See what happens
           </Button>
         </div>
       </form>
-      <Problem error={error} />
-      <div role="status" className="flex flex-col gap-2 empty:hidden">
+      <div role="status" className="flex flex-col justify-center gap-3 border-t border-foreground/6 p-5 sm:p-7 lg:border-t-0 lg:border-l">
+        <Problem error={error} />
         {answer?.problem && <Note tone="no">{answer.problem}</Note>}
         {answer && <Verdict when="Live now" result={answer.published} none="Denied, because no policy is published for this agent yet." />}
         {answer && changed && <Verdict when="After you publish" result={answer.draft} none="Unknown, because the draft can’t be published." />}
+        {!answer && !error && (
+          <div className="flex flex-col items-center py-6 text-center text-muted-foreground">
+            <span className="grid size-14 place-items-center rounded-2xl bg-card text-foreground shadow-card">
+              <Mark className="size-6.5" />
+            </span>
+            <p className="mt-4">The gate’s answer shows up here.</p>
+          </div>
+        )}
       </div>
-    </Card>
+    </section>
   );
 }
 
@@ -112,17 +127,17 @@ const words = { ALLOW: { text: "Allowed", tone: "ok" }, REQUIRE_APPROVAL: { text
 function Verdict({ when, result, none }: { when: string; result: Simulation | null; none: string }) {
   if (!result) return <Note>{`${when}: ${none}`}</Note>;
   const { text, tone } = words[result.decision];
-  const reasons = result.violations?.map((v) => v.message) ?? [];
   return (
-    <Note tone={tone}>
-      <p className="font-semibold">
-        {when}: {text}
-      </p>
-      {result.mode === "SHADOW" && result.decision !== "ALLOW" && <p>The agent is in shadow mode, so the call would still go through.</p>}
-      {reasons.map((r) => (
-        <p key={r}>{r}</p>
-      ))}
-      {result.rule_ids && result.rule_ids.length > 0 && <p className="font-mono text-[13px] text-muted-foreground">{result.rule_ids.join(", ")}</p>}
-    </Note>
+    <div className="flex gap-4 rounded-[20px] bg-card p-5 shadow-card">
+      <Outcome tone={tone} className="size-12 rounded-2xl" />
+      <div className="flex min-w-0 flex-col gap-1.5 text-[14.5px] break-words">
+        <h3 className="text-xl leading-tight font-semibold tracking-[-0.02em]">
+          <span className="mb-1 block text-sm font-normal tracking-normal text-muted-foreground">{when}</span> {text}
+        </h3>
+        {result.mode === "SHADOW" && result.decision !== "ALLOW" && <p>The agent is in shadow mode, so the call would still go through.</p>}
+        {result.violations?.map((v) => <p key={`${v.rule_id} ${v.message}`}>{v.message}</p>)}
+        {result.rule_ids && result.rule_ids.length > 0 && <p className="font-mono text-[13px] text-muted-foreground">{result.rule_ids.join(", ")}</p>}
+      </div>
+    </div>
   );
 }

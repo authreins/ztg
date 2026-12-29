@@ -2,10 +2,12 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { LinkButton } from "@/components/button";
 import { DraftNotice } from "@/components/draft-notice";
-import { Card, Cell, Facts, Grid, PageHead, Pill } from "@/components/ui";
+import { Icon, type IconName } from "@/components/icon";
+import { Empty, Letter, PageHead } from "@/components/ui";
 import { keyPlace } from "@/lib/connectors";
 import { can, load, requireUser } from "@/lib/session";
 import type { Connectors } from "@/lib/types";
+import { Status, toReview } from "./status";
 
 export const metadata: Metadata = { title: "Connectors" };
 
@@ -14,49 +16,56 @@ export default async function ConnectorsPage() {
   const { connectors } = await load<Connectors>("connectors");
   const add = can(user, "admin") && (
     <LinkButton href="/connectors/new" look="primary">
+      <Icon name="plus" className="size-4.5" />
       Add connector
     </LinkButton>
   );
   return (
     <>
-      <PageHead title="Connectors" action={add}>
+      <PageHead title="Connectors" action={connectors.length > 0 && add}>
         The tools your agents can reach. Keys stay in your vault.
       </PageHead>
       <DraftNotice />
       {connectors.length === 0 ? (
-        <Card title="No connectors yet">
-          <p className="text-muted-foreground">Add Stripe first: it takes an address and the place where your key is.</p>
-        </Card>
+        <Empty icon="connectors" title="No connectors yet" action={add}>
+          Add Stripe first: it takes an address and the place where your key is.
+        </Empty>
       ) : (
-        <Grid>
+        <div className="grid grid-cols-[minmax(0,1fr)] gap-4 md:grid-cols-2">
           {connectors.map((c) => {
-            const { approved = 0, quarantined = 0, changed = 0 } = c.tools;
-            const open = quarantined + changed;
+            const { approved = 0 } = c.tools;
+            const open = toReview(c);
+            const facts: [IconName, string][] = [
+              ["connectors", c.kind === "mcp" ? "MCP server" : "HTTP API"],
+              ["key", keyPlace(c.secret)],
+              ["shield", `${approved} ${approved === 1 ? "tool" : "tools"} approved${open > 0 ? `, ${open} to review` : ""}`],
+            ];
             return (
-              <Cell key={c.slug}>
-                <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <h2 className="text-[22px] leading-tight font-semibold tracking-[-0.02em] break-words">
-                      <Link href={`/connectors/${c.slug}`}>{c.slug}</Link>
+              <article key={c.slug} className="relative flex flex-col gap-5 rounded-[22px] border border-border bg-card p-5 shadow-xs transition-shadow hover:shadow-card sm:p-6">
+                <div className="flex items-start gap-4">
+                  <Letter name={c.slug} className="size-12 rounded-2xl text-xl" />
+                  <div className="min-w-0 flex-1">
+                    <h2 className="text-xl leading-snug font-semibold tracking-[-0.02em] break-words">
+                      <Link href={`/connectors/${c.slug}`} className="after:absolute after:inset-0 after:rounded-[22px]">
+                        {c.slug}
+                      </Link>
                     </h2>
-                    <p className="text-sm break-all text-muted-foreground">{c.base_url}</p>
+                    <p className="text-[14.5px] break-all text-muted-foreground">{c.base_url.replace(/^https:\/\//, "")}</p>
                   </div>
-                  {approved === 0 ? <Pill tone="wait">Not finished</Pill> : open > 0 ? <Pill tone="wait">{open} to review</Pill> : <Pill tone="ok">Ready</Pill>}
+                  <Status connector={c} />
                 </div>
-                <Facts
-                  rows={[
-                    ["Kind", c.kind === "mcp" ? "MCP server" : "HTTP API"],
-                    ["Key", keyPlace(c.secret)],
-                    ["Tools", `${approved} approved${open > 0 ? `, ${open} to review` : ""}`],
-                  ]}
-                />
-                <div className="mt-auto">
-                  <LinkButton href={`/connectors/${c.slug}`}>{open > 0 || approved === 0 ? "Review the tools" : "Open"}</LinkButton>
-                </div>
-              </Cell>
+                <ul className="mt-auto flex flex-col gap-2 border-t border-border pt-4 text-[14.5px]">
+                  {facts.map(([icon, text]) => (
+                    <li key={icon} className="flex gap-2.5">
+                      <Icon name={icon} className="mt-0.5 size-4.5 text-faint" />
+                      <span className="min-w-0 break-words">{text}</span>
+                    </li>
+                  ))}
+                </ul>
+              </article>
             );
           })}
-        </Grid>
+        </div>
       )}
     </>
   );

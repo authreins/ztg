@@ -39,3 +39,31 @@ export function outcome({ event, decided_by }: AuditRow): { label: string; tone:
   if (decision === "REQUIRE_APPROVAL") return { label: "Held for approval", tone: "wait" };
   return { label: "Allowed", tone: "ok" };
 }
+
+/** One call with all its rows of the audit log, newest first. */
+export type LiveCall = { key: number; rows: [AuditRow, ...AuditRow[]] };
+
+/** Puts the rows of each call together. They share the id of its reservation or of its approval. */
+export function groupCalls(rows: AuditRow[]): LiveCall[] {
+  const calls: LiveCall[] = [];
+  const byID = new Map<string, LiveCall>();
+  for (const row of rows) {
+    const ids = [row.event.reservation?.id, row.event.approval?.id].filter((id) => id !== undefined);
+    let call = ids.map((id) => byID.get(id)).find((c) => c !== undefined);
+    if (call) {
+      call.rows.push(row);
+      call.key = row.seq; // the oldest row, which stays the same while newer ones come in
+    } else {
+      call = { key: row.seq, rows: [row] };
+      calls.push(call);
+    }
+    for (const id of ids) byID.set(id, call);
+  }
+  return calls;
+}
+
+/** The name and amount of a call, from whichever of its rows has the amount. */
+export function liveTitle({ rows }: LiveCall): string {
+  const { event } = rows.find((r) => r.event.reservation?.amount_cents !== undefined) ?? rows[0];
+  return callTitle({ ...event, amount_cents: event.reservation?.amount_cents, currency: event.reservation?.currency });
+}

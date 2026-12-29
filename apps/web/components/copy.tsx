@@ -3,10 +3,11 @@
 import { useState } from "react";
 import { Button } from "@/components/button";
 
-export function Copy({ text, label = "Copy" }: { text: string; label?: string }) {
+export function Copy({ text, label = "Copy", look }: { text: string; label?: string; look?: "primary" }) {
   const [said, setSaid] = useState("");
   return (
     <Button
+      look={look}
       onClick={async () => {
         try {
           await navigator.clipboard.writeText(text);

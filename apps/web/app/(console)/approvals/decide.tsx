@@ -3,6 +3,7 @@
 import { createContext, use, useState } from "react";
 import { Button } from "@/components/button";
 import { Dialog } from "@/components/dialog";
+import { Icon } from "@/components/icon";
 import { Countdown, useSecondsLeft } from "@/components/time";
 import { Note } from "@/components/ui";
 import type { Result } from "@/lib/api";
@@ -35,31 +36,44 @@ function useAnswer(title: string) {
   return { answer, busy };
 }
 
-export function Decide({ id, expires, title, mayDecide }: { id: string; expires: string; title: string; mayDecide: boolean }) {
+export function Decide({ id, asked, expires, title, mayDecide }: { id: string; asked: string; expires: string; title: string; mayDecide: boolean }) {
   const { answer, busy } = useAnswer(title);
   const left = useSecondsLeft(expires);
   if (left === 0) return <Note>Time is up, so the call is denied.</Note>;
   return (
-    <>
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        {mayDecide && (
-          <div className="flex gap-2.5">
-            <Button look="primary" disabled={busy} aria-label={`Approve ${title}`} onClick={() => answer(`approvals/${id}/decide`, { approve: true }, "approved. The agent can now make this call once.")}>
-              Approve
-            </Button>
-            <Button look="danger" disabled={busy} aria-label={`Deny ${title}`} onClick={() => answer(`approvals/${id}/decide`, { approve: false }, "denied.", "plain")}>
-              Deny
-            </Button>
-          </div>
-        )}
-        {left !== null && (
-          <p className="text-sm text-muted-foreground">
-            <Countdown seconds={left} /> <span className="sr-only">{Math.ceil(left / 60)} minutes</span> left
-          </p>
-        )}
-      </div>
-      {busy && <p className="text-sm text-muted-foreground">Waiting for ztg-control to confirm…</p>}
-    </>
+    <div className="flex flex-wrap items-center gap-x-5 gap-y-4">
+      {mayDecide && (
+        <div className="flex flex-1 basis-64 gap-2.5">
+          <Button look="primary" className="min-h-12.5 flex-1 text-base" disabled={busy} aria-label={`Approve ${title}`} onClick={() => answer(`approvals/${id}/decide`, { approve: true }, "approved. The agent can now make this call once.")}>
+            <Icon name="check" className="size-4.5" />
+            Approve
+          </Button>
+          <Button look="danger" className="min-h-12.5 flex-1 text-base" disabled={busy} aria-label={`Deny ${title}`} onClick={() => answer(`approvals/${id}/decide`, { approve: false }, "denied.", "plain")}>
+            <Icon name="cross" className="size-4.5" />
+            Deny
+          </Button>
+        </div>
+      )}
+      {busy ? <p className="text-sm text-muted-foreground">Waiting for ztg-control to confirm…</p> : left !== null && <Clock left={left} total={(Date.parse(expires) - Date.parse(asked)) / 1000} />}
+    </div>
+  );
+}
+
+function Clock({ left, total }: { left: number; total: number }) {
+  return (
+    <p className="flex items-center gap-2.5 text-sm text-muted-foreground">
+      <svg viewBox="0 0 36 36" fill="none" strokeWidth="4" strokeLinecap="round" aria-hidden="true" className="size-9 -rotate-90">
+        <circle cx="18" cy="18" r="15" className="stroke-muted" />
+        <circle cx="18" cy="18" r="15" pathLength="100" strokeDasharray={`${Math.min(100, (left / total) * 100)} 100`} className={left < 60 ? "stroke-no-mark" : "stroke-primary"} />
+      </svg>
+      <span>
+        <span className="block text-base font-medium text-foreground">
+          <Countdown seconds={left} />
+          <span className="sr-only">{Math.ceil(left / 60)} minutes</span>
+        </span>{" "}
+        left to answer
+      </span>
+    </p>
   );
 }
 

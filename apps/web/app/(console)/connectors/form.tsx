@@ -1,10 +1,9 @@
 "use client";
 
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, type SubmitEvent } from "react";
-import { Button } from "@/components/button";
-import { Choices, Field, Pick, Select } from "@/components/field";
+import { Button, LinkButton } from "@/components/button";
+import { Choices, Field, Part, Pick, Select } from "@/components/field";
 import { Card, Code, Note, Problem } from "@/components/ui";
 import { send, type ApiError } from "@/lib/api";
 import { presets, wrongPlace } from "@/lib/connectors";
@@ -56,8 +55,7 @@ export function ConnectorForm({ connector, taken, profiles, externalID }: { conn
       router.refresh();
       return;
     }
-    if (connector) router.refresh();
-    else router.push(`/connectors/${slug}`);
+    router.push(`/connectors/${slug}`);
   }
 
   if (created) {
@@ -65,67 +63,75 @@ export function ConnectorForm({ connector, taken, profiles, externalID }: { conn
       <Card title="The connector is saved, but it does not work yet" className="max-w-[720px]">
         <Problem error={error} />
         <p className="text-muted-foreground">Open it to correct the address or the place of the key, then read the tools again.</p>
-        <Link href={`/connectors/${created}`} className="font-medium underline underline-offset-3">
-          Open {created}
-        </Link>
+        <div>
+          <LinkButton href={`/connectors/${created}?view=settings`} look="primary">
+            Open {created}
+          </LinkButton>
+        </div>
       </Card>
     );
   }
   return (
     // post, so that a form sent before the script has loaded keeps a pasted key out of the address.
-    <form method="post" onSubmit={submit} className="flex max-w-[720px] flex-col gap-7">
-      {!connector && (
-        <Choices legend="What do you want to connect?">
-          <Pick name="preset" label="Stripe, for Claude Code" hint={`Stripe’s MCP server at mcp.stripe.com${taken.includes("stripe") ? ". Already added" : ""}`} checked={preset === "stripe"} disabled={taken.includes("stripe")} onChange={() => setPreset("stripe")} />
-          <Pick name="preset" label="Stripe’s REST API, for scripts" hint={`api.stripe.com${taken.includes("stripe-api") ? ". Already added" : ""}`} checked={preset === "stripe-api"} disabled={taken.includes("stripe-api")} onChange={() => setPreset("stripe-api")} />
-          <Pick name="preset" label="Another MCP server" hint="You also write its rules yourself" checked={preset === "other"} onChange={() => setPreset("other")} />
+    <form method="post" onSubmit={submit} className="flex max-w-[860px] flex-col gap-9">
+      {(!connector || preset === "other") && (
+        <Part title="Service" text="What your agents will reach through the gateway.">
+          {!connector && (
+            <Choices legend="What do you want to connect?">
+              <Pick name="preset" label="Stripe, for Claude Code" hint={`Stripe’s MCP server at mcp.stripe.com${taken.includes("stripe") ? ". Already added" : ""}`} checked={preset === "stripe"} disabled={taken.includes("stripe")} onChange={() => setPreset("stripe")} />
+              <Pick name="preset" label="Stripe’s REST API, for scripts" hint={`api.stripe.com${taken.includes("stripe-api") ? ". Already added" : ""}`} checked={preset === "stripe-api"} disabled={taken.includes("stripe-api")} onChange={() => setPreset("stripe-api")} />
+              <Pick name="preset" label="Another MCP server" hint="You also write its rules yourself" checked={preset === "other"} onChange={() => setPreset("other")} />
+            </Choices>
+          )}
+          {preset === "other" && (
+            <>
+              {!connector && <Field name="slug" label="Short name" hint="Lowercase letters, digits and dashes. Rules use this name, and it can’t change later." pattern="[a-z0-9]([a-z0-9\-]*[a-z0-9])?" maxLength={63} autoComplete="off" autoCapitalize="none" />}
+              <Field name="base_url" label="Address" type="url" defaultValue={connector?.base_url} placeholder="https://mcp.example.com" autoComplete="off" />
+              <Select name="profile" label="Connector Profile" hint="Says which tools read, which write, and where the amount is. Without one, every tool counts as a write with an unknown amount." defaultValue={connector?.profile ?? ""}>
+                <option value="">None</option>
+                {profiles.map((p) => (
+                  <option key={p}>{p}</option>
+                ))}
+              </Select>
+            </>
+          )}
+        </Part>
+      )}
+      <Part title="Key" text="ZTG stores only where the key is, never the key.">
+        <Choices legend="Where is the key?">
+          <Pick name="provider" label="AWS Secrets Manager" hint="ZTG reads it for each call and forgets it afterwards" checked={provider === "aws_secrets_manager"} onChange={() => setProvider("aws_secrets_manager")} />
+          <Pick name="provider" label="A variable on this server" hint="For trying ZTG out on your own computer" checked={provider === "local_env"} onChange={() => setProvider("local_env")} />
         </Choices>
-      )}
-      {preset === "other" && (
-        <>
-          {!connector && <Field name="slug" label="Short name" hint="Lowercase letters, digits and dashes. Rules use this name, and it can’t change later." pattern="[a-z0-9]([a-z0-9\-]*[a-z0-9])?" maxLength={63} autoComplete="off" autoCapitalize="none" />}
-          <Field name="base_url" label="Address" type="url" defaultValue={connector?.base_url} placeholder="https://mcp.example.com" autoComplete="off" />
-          <Select name="profile" label="Connector Profile" hint="Says which tools read, which write, and where the amount is. Without one, every tool counts as a write with an unknown amount." defaultValue={connector?.profile ?? ""}>
-            <option value="">None</option>
-            {profiles.map((p) => (
-              <option key={p}>{p}</option>
-            ))}
-          </Select>
-        </>
-      )}
-      <Choices legend="Where is the key?">
-        <Pick name="provider" label="AWS Secrets Manager" hint="ZTG reads it for each call and forgets it afterwards" checked={provider === "aws_secrets_manager"} onChange={() => setProvider("aws_secrets_manager")} />
-        <Pick name="provider" label="A variable on this server" hint="For trying ZTG out on your own computer" checked={provider === "local_env"} onChange={() => setProvider("local_env")} />
-      </Choices>
-      <Field
-        name="secret"
-        label={provider === "local_env" ? "Name of the variable" : "ARN of the secret"}
-        hint={provider === "local_env" ? "Only its name, for example ZTG_SECRET_STRIPE. Never enter the key itself." : "Its value must be the key as plain text, not JSON. Never enter the key itself here."}
-        placeholder={provider === "local_env" ? "ZTG_SECRET_STRIPE" : "arn:aws:secretsmanager:us-east-1:123456789012:secret:stripe-AbCdEf"}
-        aria-invalid={error?.code === "PASTED_KEY"}
-        value={secret}
-        onChange={(event) => setSecret(event.target.value)}
-        autoComplete="off"
-        spellCheck={false}
-        className="font-mono"
-      />
-      {provider === "aws_secrets_manager" && (
-        <>
-          <Field name="role_arn" label="ARN of the role that may read it" placeholder="arn:aws:iam::123456789012:role/ztg-stripe" defaultValue={connector?.secret.role_arn} autoComplete="off" spellCheck={false} className="font-mono" />
-          <details className="rounded-[14px] border border-border px-4 py-3">
-            <summary className="cursor-pointer font-medium">How to set up the role in AWS</summary>
-            <div className="mt-3 flex flex-col gap-3 text-muted-foreground">
-              <p>Create a role with this trust policy. The external ID belongs to your gateway, and makes AWS refuse everybody else.</p>
-              <Code>{trustPolicy(externalID)}</Code>
-              <p>Then give the role this permission, for this one secret:</p>
-              <Code>{permission(secret)}</Code>
-            </div>
-          </details>
-        </>
-      )}
+        <Field
+          name="secret"
+          label={provider === "local_env" ? "Name of the variable" : "ARN of the secret"}
+          hint={provider === "local_env" ? "Only its name, for example ZTG_SECRET_STRIPE. Never enter the key itself." : "Its value must be the key as plain text, not JSON. Never enter the key itself here."}
+          placeholder={provider === "local_env" ? "ZTG_SECRET_STRIPE" : "arn:aws:secretsmanager:us-east-1:123456789012:secret:stripe-AbCdEf"}
+          aria-invalid={error?.code === "PASTED_KEY"}
+          value={secret}
+          onChange={(event) => setSecret(event.target.value)}
+          autoComplete="off"
+          spellCheck={false}
+          className="font-mono"
+        />
+        {provider === "aws_secrets_manager" && (
+          <>
+            <Field name="role_arn" label="ARN of the role that may read it" placeholder="arn:aws:iam::123456789012:role/ztg-stripe" defaultValue={connector?.secret.role_arn} autoComplete="off" spellCheck={false} className="font-mono" />
+            <details className="rounded-2xl bg-canvas px-4.5 py-3.5">
+              <summary className="cursor-pointer font-medium">How to set up the role in AWS</summary>
+              <div className="mt-3 flex flex-col gap-3 text-muted-foreground">
+                <p>Create a role with this trust policy. The external ID belongs to your gateway, and makes AWS refuse everybody else.</p>
+                <Code>{trustPolicy(externalID)}</Code>
+                <p>Then give the role this permission, for this one secret:</p>
+                <Code>{permission(secret)}</Code>
+              </div>
+            </details>
+          </>
+        )}
+      </Part>
       <Problem error={error} />
       {!connector && <Note>ZTG then asks the server for its tools. They stay hidden from agents until you approve them.</Note>}
-      <div>
+      <div className="flex justify-end border-t border-border pt-6">
         <Button type="submit" look="primary" disabled={busy}>
           {busy ? "Reading the tools…" : connector ? "Save and read the tools" : "Add connector"}
         </Button>

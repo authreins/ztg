@@ -2,8 +2,10 @@
 
 import { Button } from "@/components/button";
 import { Dialog } from "@/components/dialog";
+import { Icon } from "@/components/icon";
 import { Refresh } from "@/components/refresh";
-import { parts } from "@/components/surface";
+import { Time } from "@/components/time";
+import { parts, Surface } from "@/components/surface";
 import { Card, Note, Pill, Problem } from "@/components/ui";
 import { keyPlace } from "@/lib/connectors";
 import type { Policy } from "@/lib/types";
@@ -13,9 +15,9 @@ type Change = { title: string; plus: string[]; minus: string[] };
 
 const compare = (title: string, before: string[], after: string[]): Change => ({ title, plus: after.filter((l) => !before.includes(l)), minus: before.filter((l) => !after.includes(l)) });
 
-/** What publishing would change, for each agent and connector. */
+/** What publishing would change, for each connector and each agent that is published already. */
 function changes(policy: Policy): Change[] {
-  const agents = policy.agents.map(({ slug, published, draft }) => {
+  const agents = policy.agents.filter((a) => a.published || !a.draft).map(({ slug, published, draft }) => {
     const lines = (s: typeof draft) => (s ? [s.mode === "SHADOW" ? "Shadow mode: rules are only recorded" : "Rules are enforced", ...parts.flatMap(({ key, title }) => (s[key] ?? []).map((line) => `${title}: ${line}`))] : []);
     return compare(`Agent ${slug}`, lines(published), lines(draft));
   });
@@ -44,11 +46,29 @@ export function Publish({ policy, admin }: { policy: Policy; admin: boolean }) {
   if (policy.agents.length === 0) {
     return <Note>Nothing to publish yet: make an agent first.</Note>;
   }
-  if (!policy.changed && !policy.problem) return <div>{status}</div>;
+  if (!policy.changed && !policy.problem && policy.active) {
+    return (
+      <section className="flex flex-wrap items-center gap-4 rounded-[20px] bg-canvas p-4 sm:px-5">
+        <span className="grid size-11 place-items-center rounded-[14px] bg-ok-soft text-ok">
+          <Icon name="shield" className="size-6" />
+        </span>
+        <p className="min-w-0 flex-1 basis-52">
+          <span className="block font-semibold">Everything is published</span>
+          <span className="block text-[14.5px] text-muted-foreground">
+            Since <Time at={policy.active.published_at} />, by {policy.active.published_by}
+          </span>
+        </p>
+        {status}
+      </section>
+    );
+  }
   const list = changes(policy);
+  const fresh = policy.agents.flatMap(({ slug, published, draft }) => (draft && !published ? [{ slug, draft }] : []));
   return (
     <Card
       title={policy.active ? "Not published yet" : "Your first policy"}
+      hint={policy.active ? "This is what would change. Agents don’t see it until you publish." : "This is what your agents could do. Nothing is in effect until you publish."}
+      className="border-primary/35 ring-4 ring-ring-soft"
       action={
         <div className="flex flex-wrap items-center gap-3">
           {status}
@@ -62,10 +82,31 @@ export function Publish({ policy, admin }: { policy: Policy; admin: boolean }) {
     >
       <Problem error={error} />
       {policy.problem && <Note tone="no">This can’t be published: {policy.problem}</Note>}
+      {fresh.map(({ slug, draft }) => (
+        <div key={slug} className="rounded-[20px] bg-canvas p-5">
+          <h3 className="mb-5 flex items-center gap-2.5 font-semibold">
+            <Icon name="agents" className="size-5 text-muted-foreground" />
+            New agent {slug}
+          </h3>
+          {draft.mode === "SHADOW" && (
+            <Note tone="wait" className="mb-5">
+              Shadow mode: these rules are only recorded. Every call goes through.
+            </Note>
+          )}
+          <Surface summary={draft} />
+        </div>
+      ))}
       {list.map(({ title, plus, minus }) => (
-        <div key={title}>
-          <h3 className="mb-2 font-semibold">{title}</h3>
-          <ul className="max-h-96 overflow-y-auto rounded-[14px] bg-deep px-4 py-3.5 font-mono text-[13px] leading-relaxed text-deep-foreground">
+        <details key={title} open={minus.length > 0 || plus.length < 6} className="rounded-[20px] bg-canvas px-5 py-4">
+          <summary className="cursor-pointer font-semibold">
+            {title}
+            <span className="ml-3 text-sm font-normal text-muted-foreground">
+              {plus.length > 0 && `${plus.length} added`}
+              {plus.length > 0 && minus.length > 0 && ", "}
+              {minus.length > 0 && `${minus.length} removed`}
+            </span>
+          </summary>
+          <ul className="mt-3.5 max-h-96 overflow-y-auto rounded-2xl bg-deep px-4.5 py-4 font-mono text-[13px] leading-relaxed text-deep-foreground">
             {minus.map((line) => (
               <li key={line} className="break-words text-[#fda4af]">
                 <span className="sr-only">Removed: </span>- {line}
@@ -77,9 +118,9 @@ export function Publish({ policy, admin }: { policy: Policy; admin: boolean }) {
               </li>
             ))}
           </ul>
-        </div>
+        </details>
       ))}
-      {policy.draft_sha256 && list.length === 0 && <p className="text-muted-foreground">Only details changed that don’t show up in the summary, such as the reasons that agents get.</p>}
+      {policy.draft_sha256 && list.length + fresh.length === 0 && <p className="text-muted-foreground">Only details changed that don’t show up in the summary, such as the reasons that agents get.</p>}
     </Card>
   );
 }

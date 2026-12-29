@@ -12,7 +12,11 @@
   --color-faint: #6c6e77;
   --color-border: #e4e4e7;
   --color-ring: #2456e6;
-  --color-primary: #121317;
+  --color-ring-soft: #ebf0fe;
+  --color-white: #fff;
+  --color-canvas: #f3f3f5;
+  --color-primary: #2456e6;
+  --color-primary-strong: #1c48c9;
   --color-primary-foreground: #fff;
   --color-deep: #2a2b30;
   --color-deep-foreground: #f4f4f5;
@@ -22,7 +26,17 @@
   --color-wait-soft: #fdf3df;
   --color-destructive: #c01f45;
   --color-destructive-soft: #fdecef;
+  /* Marks in the strip of calls, checked for people who mix up red and green. */
+  --color-ok-mark: #0b8f68;
+  --color-wait-mark: #d98a00;
+  --color-no-mark: #d02a52;
+  /* For the coloured stage and the soft dark parts. */
+  --color-denied: #ffb3c0;
+  --shadow-xs: 0 1px 2px rgb(18 19 23 / 0.05);
+  --shadow-button: 0 1px 2px rgb(20 50 150 / 0.35), inset 0 1px 0 rgb(255 255 255 / 0.18);
+  --shadow-sheet: 0 0 0 1px rgb(18 19 23 / 0.05), 0 1px 3px rgb(18 19 23 / 0.06);
   --shadow-card: 0 1px 2px rgb(18 19 23 / 0.05), 0 16px 40px -18px rgb(18 19 23 / 0.22);
+  --shadow-ticket: 0 24px 48px -20px rgb(10 30 100 / 0.45);
 }
 
 @theme inline {
@@ -39,6 +53,9 @@
     outline-offset: 2px;
   }
   /* The browser's own arrow sticks to the edge, whatever the padding. */
+  .stage {
+    background: linear-gradient(172deg, #1a3fb8 0%, #2456e6 42%, #5b8cf7 78%, #a9c6ff 100%);
+  }
   select {
     appearance: none;
     padding-right: 2.5rem;

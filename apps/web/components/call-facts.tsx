@@ -1,10 +1,10 @@
 import { Time } from "@/components/time";
-import { Code, Facts } from "@/components/ui";
+import { Facts } from "@/components/ui";
 import type { AuditRow } from "@/lib/types";
 
 const starts = { interactive: "A person at a keyboard", cron: "A schedule", webhook: "Another system" };
 
-/** Everything that one row of the audit log says. */
+/** Everything that one row of the audit log says, except the arguments. */
 export function CallFacts({ row }: { row: AuditRow }) {
   const { event } = row;
   const mono = (text: string) => <span className="font-mono text-[13px]">{text}</span>;
@@ -19,11 +19,6 @@ export function CallFacts({ row }: { row: AuditRow }) {
   ];
   if (event.deny_status) rows.push(["Code", mono(event.deny_status)]);
   if (row.decided_by) rows.push(["Answered by", row.decided_by]);
-  rows.push(["Row", mono(String(row.seq))], ["Hash", mono(row.hash)]);
-  return (
-    <div className="flex flex-col gap-4">
-      <Facts rows={rows} />
-      {event.redacted_args !== undefined && <Code className="max-h-80 overflow-y-auto">{JSON.stringify(event.redacted_args, null, 2)}</Code>}
-    </div>
-  );
+  rows.push(["Row", mono(String(row.seq))], ["Hash", <span key="h" className="font-mono text-[13px] break-all">{row.hash}</span>]);
+  return <Facts rows={rows} />;
 }

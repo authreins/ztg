@@ -7,10 +7,10 @@ import { Problem } from "@/components/ui";
 import { useSend } from "@/lib/use-send";
 
 /** Stops one agent, or without one all of them. */
-export function Stop({ agent, name }: { agent?: string; name?: string }) {
+export function Stop({ agent, name, className }: { agent?: string; name?: string; className?: string }) {
   const { run, busy, error } = useSend();
   return (
-    <Dialog open={agent ? "Stop this agent" : "Stop all agents"} title={agent ? `Stop ${name}?` : "Stop all agents?"} look="danger" disabled={busy}>
+    <Dialog icon="stop" className={className} open={agent ? "Stop this agent" : "Stop all agents"} title={agent ? `Stop ${name}?` : "Stop all agents?"} look="danger" disabled={busy}>
       {(close) => (
         <form
           className="flex flex-col gap-4.5"
@@ -40,7 +40,7 @@ export function Start({ agent }: { agent?: string }) {
   const { run, busy, error } = useSend();
   return (
     <>
-      <Button disabled={busy} onClick={() => run("POST", "kill-switches", { scope: agent ? "agent" : "tenant", agent: agent ?? "", on: false, reason: "" })}>
+      <Button className="text-foreground" disabled={busy} onClick={() => run("POST", "kill-switches", { scope: agent ? "agent" : "tenant", agent: agent ?? "", on: false, reason: "" })}>
         {busy ? "Starting…" : agent ? "Let it run again" : "Let agents run again"}
       </Button>
       <Problem error={error} />

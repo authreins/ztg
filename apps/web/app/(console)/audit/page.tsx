@@ -2,8 +2,9 @@ import type { Metadata } from "next";
 import { Button, LinkButton } from "@/components/button";
 import { CallFacts } from "@/components/call-facts";
 import { Select } from "@/components/field";
+import { Icon } from "@/components/icon";
 import { Time } from "@/components/time";
-import { Card, PageHead, Pill } from "@/components/ui";
+import { Arguments, Card, Empty, Outcome, PageHead, Pill, Rows } from "@/components/ui";
 import { callTitle, outcome } from "@/lib/calls";
 import { load, requireUser } from "@/lib/session";
 import type { Agent, AuditRow } from "@/lib/types";
@@ -34,7 +35,7 @@ export default async function AuditPage({ searchParams }: Props) {
     <>
       <PageHead title="Audit log">What was asked, which rule answered, and how it ended.</PageHead>
       <Verify />
-      <form className="flex flex-wrap items-end gap-3">
+      <form className="grid items-end gap-3 sm:flex">
         <Select name="agent" label="Agent" defaultValue={query.get("agent") ?? ""} className="sm:w-56">
           <option value="">All</option>
           {agents.map((a) => (
@@ -56,36 +57,41 @@ export default async function AuditPage({ searchParams }: Props) {
         </Button>
       </form>
       {events.length === 0 ? (
-        <Card>
-          <p className="text-muted-foreground">There are no rows like this.</p>
-        </Card>
+        <Empty icon="audit" title="There are no rows like this">
+          Every call and every answer of a person becomes a row.
+        </Empty>
       ) : (
-        <ul className="overflow-clip rounded-[22px] border border-border bg-card">
-          {events.map((row) => {
-            const { label, tone } = outcome(row);
-            const { reservation } = row.event;
-            return (
-              <li key={row.seq} className="border-t border-border first:border-0">
-                <details className="group">
-                  <summary className="grid cursor-pointer list-none grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3.5 px-4 py-3 group-open:bg-muted hover:bg-muted focus-visible:-outline-offset-2 sm:grid-cols-[64px_170px_minmax(0,1fr)_auto] sm:px-6">
-                    <span className="hidden font-mono text-[13px] text-muted-foreground sm:block">{row.seq}</span>
-                    <span className="hidden text-sm text-muted-foreground sm:block">
-                      <Time at={row.event.occurred_at} />
-                    </span>
-                    <span className="min-w-0">
-                      <span className="block font-medium break-words tabular-nums">{callTitle({ ...row.event, amount_cents: reservation?.amount_cents, currency: reservation?.currency })}</span>
-                      <span className="block text-[13px] text-muted-foreground">{row.agent}</span>
-                    </span>
-                    <Pill tone={tone}>{label}</Pill>
-                  </summary>
-                  <div className="px-4 py-5 sm:px-6">
-                    <CallFacts row={row} />
-                  </div>
-                </details>
-              </li>
-            );
-          })}
-        </ul>
+        <Card>
+          <Rows>
+            {events.map((row) => {
+              const { label, tone } = outcome(row);
+              const { reservation } = row.event;
+              return (
+                <li key={row.seq} className="p-0!">
+                  <details className="group">
+                    <summary className="grid cursor-pointer list-none grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-4 px-4 py-3 transition-colors group-open:bg-canvas hover:bg-canvas focus-visible:-outline-offset-2 sm:grid-cols-[44px_auto_minmax(0,1fr)_auto_170px_auto] sm:px-6">
+                      <span className="hidden font-mono text-[13px] text-muted-foreground sm:block">{row.seq}</span>
+                      <Outcome tone={tone} className="size-8 rounded-[10px]" />
+                      <span className="min-w-0">
+                        <span className="block font-medium break-words tabular-nums">{callTitle({ ...row.event, amount_cents: reservation?.amount_cents, currency: reservation?.currency })}</span>
+                        <span className="block text-[13.5px] text-muted-foreground">{row.agent}</span>
+                      </span>
+                      <Pill tone={tone}>{label}</Pill>
+                      <span className="hidden text-right text-sm text-muted-foreground sm:block">
+                        <Time at={row.event.occurred_at} />
+                      </span>
+                      <Icon name="chevron" className="hidden size-4 text-faint transition-transform group-open:rotate-90 sm:block" />
+                    </summary>
+                    <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-7 bg-canvas px-4 pt-3 pb-6 sm:px-6 lg:grid-cols-2">
+                      <CallFacts row={row} />
+                      {row.event.redacted_args !== undefined && <Arguments value={row.event.redacted_args} />}
+                    </div>
+                  </details>
+                </li>
+              );
+            })}
+          </Rows>
+        </Card>
       )}
       <div className="flex gap-2.5">
         {query.has("before") && <LinkButton href="/audit">Newest</LinkButton>}

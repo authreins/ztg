@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { Button } from "@/components/button";
 import { Dialog } from "@/components/dialog";
-import { Card, Code, Pill, Problem } from "@/components/ui";
+import { Card, Code, Empty, Pill, Problem, Rows } from "@/components/ui";
 import { send, type ApiError } from "@/lib/api";
 import type { Tone } from "@/lib/calls";
 import type { ConnectorDetail, Definition, Tool, ToolState } from "@/lib/types";
@@ -32,64 +32,75 @@ export function Tools({ connector, admin }: { connector: ConnectorDetail; admin:
     setPicked(next);
   };
 
+  const groups = [
+    { title: "To review", hint: "New, or changed since somebody approved them. Agents can’t see them.", tools: open },
+    { title: "Read", hint: "They only look things up.", tools: tools.filter((t) => t.state === "approved" && t.action_class === "read") },
+    { title: "Make changes", hint: "They can move money or change data.", tools: tools.filter((t) => t.state === "approved" && t.action_class !== "read") },
+    { title: "Gone", hint: "The server no longer offers them.", tools: tools.filter((t) => !open.includes(t) && t.state !== "approved") },
+  ].filter((g) => g.tools.length > 0);
+
   return (
-    <Card
-      title="Tools"
-      action={
-        admin && (
-          <div className="flex flex-wrap gap-2.5">
-            <Button disabled={busy} onClick={() => run("POST", `${path}/refresh`, {})}>
-              Read the tools again
-            </Button>
-            {open.length > 0 && (
+    <>
+      <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
+        <p className="max-w-[640px] text-muted-foreground">Agents can’t see or call a tool until you approve it. Approving it doesn’t give anyone access: a pack still has to allow it.</p>
+        {admin && (
+          <Button disabled={busy} onClick={() => run("POST", `${path}/refresh`, {})}>
+            Read the tools again
+          </Button>
+        )}
+      </div>
+      <Problem error={error} />
+      {tools.length === 0 && (
+        <Empty icon="connectors" title="No tools were read yet">
+          Check the address and the key under Settings, then read the tools again.
+        </Empty>
+      )}
+      {groups.map((group) => (
+        <Card key={group.title} title={`${group.title} (${group.tools.length})`} hint={group.hint}>
+          {admin && group.tools === open && (
+            // Stays in view while you look through a long list.
+            <div className="sticky top-2 z-10 flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-ring-soft py-2 pr-2 pl-4">
+              <label className="flex min-h-10 cursor-pointer items-center gap-3 font-medium">
+                <input type="checkbox" className="size-4.5 accent-primary" checked={chosen.length === open.length} onChange={() => setPicked(new Set(chosen.length === open.length ? [] : open.map(key)))} />
+                Select all {open.length}
+              </label>
               <Button look="primary" disabled={busy || chosen.length === 0} onClick={() => run("POST", `${path}/tools`, { approve: chosen.map((t) => ({ name: t.name, sha256: t.offered?.sha256 })), quarantine: [] })}>
                 Approve {chosen.length || ""} selected
               </Button>
-            )}
-          </div>
-        )
-      }
-    >
-      <p className="text-muted-foreground">Agents can’t see or call a tool until you approve it. Approving it doesn’t give anyone access: a pack still has to allow it.</p>
-      <Problem error={error} />
-      {admin && open.length > 0 && (
-        <label className="flex items-center gap-3 px-1 text-sm font-medium">
-          <input type="checkbox" className="size-4.5 accent-foreground" checked={chosen.length === open.length} onChange={() => setPicked(new Set(chosen.length === open.length ? [] : open.map(key)))} />
-          Select all {open.length}
-        </label>
-      )}
-      {tools.length === 0 && <p>No tools were read yet.</p>}
-      <ul className="-mx-4.5 sm:-mx-6">
-        {tools.map((t) => (
-          <li key={t.name} className="flex gap-3 border-t border-border px-5.5 py-3.5 sm:px-7">
-            {admin && open.length > 0 && (
-              <input type="checkbox" aria-label={`Select ${t.name}`} className="mt-1 size-4.5 shrink-0 accent-foreground disabled:invisible" disabled={!open.includes(t)} checked={chosen.includes(t)} onChange={() => toggle(t)} />
-            )}
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                <span className="font-mono text-[14px] font-medium break-all">{t.name}</span>
-                <Pill tone={states[t.state].tone}>{states[t.state].label}</Pill>
-                <span className="text-[13px] text-muted-foreground">
-                  {t.known ? (t.action_class === "read" ? "Reads" : "Makes changes") : "Unknown to the profile, so it counts as a change"}
-                  {t.untrusted && ". What it reads may come from strangers"}
-                </span>
-              </div>
-              <p className="mt-1 line-clamp-3 text-sm break-words text-muted-foreground">{(t.offered ?? t.approved)?.definition.description}</p>
-              <details className="mt-1.5 text-sm">
-                <summary className="cursor-pointer text-muted-foreground">{t.state === "changed" ? "Compare with what was approved" : "Everything the agent sees"}</summary>
-                {t.state === "changed" && t.approved && <Shown title="Approved" definition={t.approved} />}
-                {t.offered && <Shown title={t.state === "changed" ? "New" : ""} definition={t.offered} />}
-              </details>
-              {admin && t.approved && (
-                <button type="button" disabled={busy} onClick={() => run("POST", `${path}/tools`, { approve: [], quarantine: [t.name] })} className="mt-1.5 text-sm text-destructive underline underline-offset-3 disabled:opacity-45">
-                  Hide {t.name} again
-                </button>
-              )}
             </div>
-          </li>
-        ))}
-      </ul>
-    </Card>
+          )}
+          <Rows>
+            {group.tools.map((t) => (
+              <li key={t.name} className="flex gap-3.5">
+                {admin && group.tools === open && <input type="checkbox" aria-label={`Select ${t.name}`} className="mt-1 size-4.5 shrink-0 accent-primary" checked={chosen.includes(t)} onChange={() => toggle(t)} />}
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                    <span className="font-mono text-[14px] font-medium break-all">{t.name}</span>
+                    <Pill tone={states[t.state].tone}>{states[t.state].label}</Pill>
+                    {t.untrusted && <Pill>Reads what strangers wrote</Pill>}
+                    {!t.known && <Pill>Unknown to the profile</Pill>}
+                    {group.tools === open && t.known && <Pill>{t.action_class === "read" ? "Reads" : "Makes changes"}</Pill>}
+                  </div>
+                  <p className="mt-1 line-clamp-2 max-w-[820px] text-[14.5px] break-words text-muted-foreground">{(t.offered ?? t.approved)?.definition.description}</p>
+                  <div className="mt-1.5 flex flex-wrap items-start gap-x-5 gap-y-1 text-sm">
+                    <details className="min-w-0 open:basis-full">
+                      <summary className="cursor-pointer text-muted-foreground hover:text-foreground">{t.state === "changed" ? "Compare with what was approved" : "Everything the agent sees"}</summary>
+                      {t.state === "changed" && t.approved && <Shown title="Approved" definition={t.approved} />}
+                      {t.offered && <Shown title={t.state === "changed" ? "New" : ""} definition={t.offered} />}
+                    </details>
+                    {admin && t.approved && (
+                      <button type="button" aria-label={`Hide ${t.name} again`} disabled={busy} onClick={() => run("POST", `${path}/tools`, { approve: [], quarantine: [t.name] })} className="text-muted-foreground hover:text-destructive disabled:opacity-45">
+                        Hide it again
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </li>
+            ))}
+          </Rows>
+        </Card>
+      ))}
+    </>
   );
 }
 

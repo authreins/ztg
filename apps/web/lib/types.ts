@@ -105,7 +105,7 @@ export type AuditRow = {
     rule_ids?: string[];
     policy_version: number;
     occurred_at: string;
-    reservation?: { state: "RESERVED" | "COMMITTED" | "RELEASED" | "IN_DOUBT"; amount_cents?: number; currency?: string; sent_at?: string };
+    reservation?: { id: string; state: "RESERVED" | "COMMITTED" | "RELEASED" | "IN_DOUBT"; amount_cents?: number; currency?: string; sent_at?: string };
     approval?: { id: string; state: ApprovalState; expires_at: string };
   };
 };

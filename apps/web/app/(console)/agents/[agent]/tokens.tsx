@@ -5,8 +5,10 @@ import { Button } from "@/components/button";
 import { Copy } from "@/components/copy";
 import { Dialog } from "@/components/dialog";
 import { Field, Select } from "@/components/field";
+import { Icon } from "@/components/icon";
+import { Refresh } from "@/components/refresh";
 import { Time, useSecondsLeft } from "@/components/time";
-import { Code, Note, Pill, Problem } from "@/components/ui";
+import { Card, Code, Note, Pill, Problem, Rows } from "@/components/ui";
 import type { AgentDetail, Token, Trigger } from "@/lib/types";
 import { useSend } from "@/lib/use-send";
 
@@ -18,9 +20,15 @@ export function Tokens({ agent, tokens, admin, approver }: { agent: AgentDetail;
   const command = `claude mcp add --transport http ztg \\\n  ${agent.mcp_url} \\\n  --header "Authorization: Bearer ${fresh}"`;
   return (
     <>
-      <p className="text-muted-foreground">
-        The agent connects to <span className="font-mono text-sm break-all text-foreground">{agent.mcp_url}</span> with a token. It never sees the keys of your connectors.
-      </p>
+      <section className="flex flex-col gap-5 rounded-[24px] bg-canvas p-5 sm:p-7">
+        <div>
+          <h2 className="text-xl font-semibold tracking-[-0.02em]">{fresh ? "Your token is ready" : "Give it a token"}</h2>
+          <p className="mt-1 max-w-[640px] text-muted-foreground">The agent uses its token at this address. It never sees the keys of your connectors.</p>
+          <p className="mt-3 inline-flex max-w-full items-center gap-2.5 rounded-xl bg-card px-3.5 py-2 font-mono text-[13px] break-all shadow-xs">
+            <Icon name="send" className="size-4 text-primary" />
+            <span className="min-w-0">{agent.mcp_url}</span>
+          </p>
+        </div>
       {admin &&
         (fresh ? (
           <div className="flex flex-col gap-3">
@@ -28,7 +36,7 @@ export function Tokens({ agent, tokens, admin, approver }: { agent: AgentDetail;
             <p className="font-medium">For Claude Code, run this in your terminal:</p>
             <Code>{command}</Code>
             <div className="flex flex-wrap gap-2.5">
-              <Copy text={command} label="Copy the command" />
+              <Copy text={command} label="Copy the command" look="primary" />
               <Copy text={fresh} label="Copy only the token" />
               <Button onClick={() => setFresh("")}>Done</Button>
             </div>
@@ -53,17 +61,21 @@ export function Tokens({ agent, tokens, admin, approver }: { agent: AgentDetail;
               ))}
             </Select>
             <Button type="submit" look="primary" className="min-h-11.5" disabled={busy}>
+              <Icon name="key" className="size-4.5" />
               Make a token
             </Button>
           </form>
         ))}
-      <Problem error={error} />
+        <Problem error={error} />
+      </section>
       {tokens.length > 0 && (
-        <ul className="-mx-4.5 -mb-4.5 sm:-mx-6 sm:-mb-6">
-          {tokens.map((t) => (
-            <TokenRow key={t.id} token={t} agent={agent.slug} approver={approver} />
-          ))}
-        </ul>
+        <Card title="Tokens">
+          <Rows>
+            {tokens.map((t) => (
+              <TokenRow key={t.id} token={t} agent={agent.slug} approver={approver} />
+            ))}
+          </Rows>
+        </Card>
       )}
     </>
   );
@@ -73,8 +85,11 @@ function TokenRow({ token, agent, approver }: { token: Token; agent: string; app
   const { run, busy, error } = useSend();
   const over = useSecondsLeft(token.expires_at) === 0;
   return (
-    <li className="flex flex-wrap items-center justify-between gap-3 border-t border-border px-4.5 py-3.5 sm:px-6">
-      <div className="min-w-0">
+    <li className="flex flex-wrap items-center gap-x-4 gap-y-2.5">
+      <span className={`grid size-9 place-items-center rounded-xl ${token.revoked || over ? "bg-muted text-faint" : "bg-ring-soft text-primary"}`}>
+        <Icon name="key" className="size-4.5" />
+      </span>
+      <div className="min-w-0 flex-1 basis-52">
         <p className="font-medium break-words">{token.name || "No name"}</p>
         <p className="text-[13px] text-muted-foreground">
           {triggers[token.trigger]}. Made by {token.created_by}. {over ? "Ended" : "Until"} <Time at={token.expires_at} />
@@ -115,15 +130,26 @@ function TokenRow({ token, agent, approver }: { token: Token; agent: string; app
 
 export function ClearTaint({ agent, tainted, admin }: { agent: string; tainted: boolean | null; admin: boolean }) {
   const { run, busy, error } = useSend();
-  if (tainted === null) return <Note tone="wait">Redis does not answer, so nobody knows whether this agent read untrusted content.</Note>;
+  if (tainted === null) {
+    return (
+      <Note tone="wait">
+        <Refresh />
+        ZTG can’t tell right now whether this agent read untrusted content, so its stricter rules apply.
+      </Note>
+    );
+  }
   return (
-    <Note tone="wait" className="flex flex-wrap items-center justify-between gap-3">
-      <span className="max-w-[760px]">This agent just read something that a stranger could have written, so its stricter rules apply for up to 30 minutes.</span>
-      {admin && (
-        <Button disabled={busy} onClick={() => run("POST", `agents/${agent}/clear-taint`, {})}>
-          Clear the taint
-        </Button>
-      )}
+    <Note
+      tone="wait"
+      action={
+        admin && (
+          <Button disabled={busy} onClick={() => run("POST", `agents/${agent}/clear-taint`, {})}>
+            Clear the taint
+          </Button>
+        )
+      }
+    >
+      This agent just read something that a stranger could have written, so its stricter rules apply for up to 30 minutes.
       <Problem error={error} />
     </Note>
   );

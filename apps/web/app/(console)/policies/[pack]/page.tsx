@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { DraftNotice } from "@/components/draft-notice";
-import { PageHead } from "@/components/ui";
+import { Badge, PageHead } from "@/components/ui";
 import { can, load, requireUser, slug } from "@/lib/session";
 import type { Pack, Template } from "@/lib/types";
 import { Editor } from "../editor";
@@ -16,7 +16,7 @@ export default async function PackPage({ params }: Props) {
   const [pack, { templates }] = await Promise.all([load<Pack>(`packs/${slug((await params).pack)}`), load<{ templates: Template[] }>("pack-templates")]);
   return (
     <>
-      <PageHead title={pack.name} back={{ href: "/policies", label: "Policies" }}>
+      <PageHead title={pack.name} back={{ href: "/policies", label: "Policies" }} icon={<Badge icon="policies" className="size-14 rounded-[18px]" />}>
         {pack.agents.length > 0 ? `Used by ${pack.agents.join(", ")}.` : "No agent uses it."}
       </PageHead>
       <DraftNotice />
