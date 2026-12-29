@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -55,6 +56,7 @@ func setup(t *testing.T) *fixture {
 	}
 	t.Cleanup(func() {
 		ctx := context.Background()
+		f.checkGlobalKeys(ctx)
 		if err := rdb.Del(ctx, PolicyStream, KillSwitchStream, auditStream).Err(); err != nil {
 			t.Error(err)
 		}
@@ -80,6 +82,22 @@ func (f *fixture) keys(ctx context.Context) []string {
 		f.Error(err)
 	}
 	return keys
+}
+
+var tenantKey = regexp.MustCompile(`^ztg:\{[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\}:.`)
+
+// checkGlobalKeys runs after every test. It allows only what docs/ARCHITECTURE.md §5.6 lists.
+func (f *fixture) checkGlobalKeys(ctx context.Context) {
+	allowed := []string{"ztg:events:policy", "ztg:events:killswitch", "ztg:audit:stream", "ztg:runtime:nodes", "ztg:versions:all"}
+	it := f.rdb.Scan(ctx, 0, "*", 1000).Iterator()
+	for key := range it.Vals(ctx) {
+		if !tenantKey.MatchString(key) && !slices.Contains(allowed, key) {
+			f.Errorf("%q is neither a tenant's key nor an allowed global one", key)
+		}
+	}
+	if err := it.Err(); err != nil {
+		f.Error(err)
+	}
 }
 
 func (f *fixture) advance(d time.Duration) {
@@ -402,6 +420,74 @@ func TestRetryInDoubt(t *testing.T) {
 	}
 }
 
+// TestRetryNeedsApprovalToo covers a policy that starts to ask for approval after the first
+// attempt went out.
+func TestRetryNeedsApprovalToo(t *testing.T) {
+	f := setup(t)
+	r := f.request("a", 100)
+	r.RetrySafe = true
+	id := f.run(r, inDoubt)
+	ask := f.ask("a")
+	ask.RetrySafe = true
+	_, err := f.q.Reserve(t.Context(), ask)
+	f.wantConflict(err, id, false)
+
+	// If the first attempt was approved, its retry is the same approved call.
+	ask = f.ask("b")
+	ask.RetrySafe = true
+	f.held(ask, contracts.ApprovalPending)
+	f.decide(ask.Approval, true)
+	f.mustSend(ask.ID)
+	f.settle(ask.ID, inDoubt, inDoubt)
+	again := f.ask("b")
+	again.RetrySafe = true
+	if got, err := f.q.Reserve(t.Context(), again); err != nil || !got.Retry || got.ID != ask.ID {
+		t.Errorf("Reserve = %+v, %v, want a retry of %s", got, err, ask.ID)
+	}
+}
+
+// TestLongerQuotaKeepsTheCallLonger covers a policy that gains a quota with a longer window
+// while a call is in doubt or waits for approval.
+func TestLongerQuotaKeepsTheCallLonger(t *testing.T) {
+	week := cents("week", 100, 7*24*time.Hour)
+	kept := func(f *fixture, id contracts.ReservationID) {
+		t.Helper()
+		print := f.rdb.HGet(t.Context(), f.key("res:"+id.String()), "print").Val()
+		for _, key := range []string{"res:" + id.String(), "same:" + print} {
+			if ttl := f.rdb.PTTL(t.Context(), f.key(key)).Val(); ttl < 7*24*time.Hour {
+				t.Errorf("%s is kept for %s, want at least a week", key, ttl)
+			}
+		}
+	}
+	f := setup(t)
+	r := f.request("a", 100)
+	r.RetrySafe = true
+	id := f.run(r, inDoubt)
+	r = f.request("a", 100, week)
+	r.RetrySafe = true
+	f.reserve(r)
+	kept(f, id) // even if the retry never goes out
+	f.mustSend(id)
+	kept(f, id)
+	f.settle(id, inDoubt, inDoubt)
+	r = f.request("a", 100) // the policy lost the quota again, but the call still counts there
+	r.RetrySafe = true
+	f.reserve(r)
+	f.mustSend(id)
+	kept(f, id)
+
+	first := f.ask("b")
+	f.held(first, contracts.ApprovalPending)
+	f.settle(id, committed, committed)
+	f.advance(7*24*time.Hour + time.Minute)
+	first = f.ask("c")
+	f.held(first, contracts.ApprovalPending)
+	f.held(f.ask("c", week), contracts.ApprovalPending)
+	f.decide(first.Approval, true)
+	f.mustSend(first.ID)
+	kept(f, first.ID)
+}
+
 func TestUnsafeCallIsNotSentAgain(t *testing.T) {
 	f := setup(t)
 	id := f.run(f.request("a", 1), inDoubt)
@@ -550,6 +636,17 @@ func TestSweep(t *testing.T) {
 	for _, id := range []contracts.ReservationID{sent, doubt} {
 		f.settle(id, released, inDoubt)
 	}
+	// Redis has already dropped this one, so there is nothing to report.
+	if err := f.rdb.Del(t.Context(), f.key("res:"+f.reserve(f.request("e", 1)).String())).Err(); err != nil {
+		t.Fatal(err)
+	}
+	f.advance(time.Minute)
+	if got, err := f.q.Sweep(t.Context(), f.tenant); err != nil || len(got) != 0 {
+		t.Errorf("Sweep of a forgotten call = %v, %v, want nothing", got, err)
+	}
+	if n := f.rdb.ZCard(t.Context(), f.key("open")).Val(); n != 0 {
+		t.Errorf("%d calls are still open", n)
+	}
 }
 
 func TestKillSwitch(t *testing.T) {
@@ -675,6 +772,8 @@ func TestIncompleteRequests(t *testing.T) {
 		"no arguments": func(r *engine.ReserveRequest) { r.ArgsSHA256 = "" },
 		"no amount":    func(r *engine.ReserveRequest) { r.Amount = nil },
 		"no window":    func(r *engine.ReserveRequest) { r.Quotas[0].WindowSeconds = 0 },
+		"huge amount":  func(r *engine.ReserveRequest) { r.Amount, r.Quotas = new(contracts.Cents(maxAmount+1)), nil },
+		"negative":     func(r *engine.ReserveRequest) { r.Amount, r.Quotas = new(contracts.Cents(-1)), nil },
 	} {
 		r := f.request("a", 1, cents("q", 100, time.Hour))
 		edit(&r)

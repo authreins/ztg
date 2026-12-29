@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -42,6 +43,12 @@ type engineFixture struct {
 
 func setupEngine(t *testing.T) *engineFixture {
 	t.Helper()
+	return setupConnector(t, "stripe-api", enginePack)
+}
+
+// setupConnector uses a starter Connector Profile, and pack as the only policy.
+func setupConnector(t *testing.T, connector, pack string) *engineFixture {
+	t.Helper()
 	f := &engineFixture{fixture: setup(t)}
 	var err error
 	if f.keys, err = auth.DeriveKeys(bytes.Repeat([]byte{7}, 32)); err != nil {
@@ -51,10 +58,10 @@ func setupEngine(t *testing.T) *engineFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if f.profile = library.Profiles["stripe-api"]; f.profile == nil {
-		t.Fatal("no Stripe profile")
+	if f.profile = library.Profiles[connector]; f.profile == nil {
+		t.Fatalf("no profile %q", connector)
 	}
-	doc, err := policy.ParsePack([]byte(enginePack))
+	doc, err := policy.ParsePack([]byte(pack))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,6 +217,59 @@ func TestEngineInDoubt(t *testing.T) {
 	f.want(blocked, contracts.StatusInDoubtConflict)
 	if blocked.Deny.AuditID != first.AuditID || f.calls.Load() != 2 {
 		t.Errorf("blocked by %s after %d calls, want %s after 2", blocked.Deny.AuditID, f.calls.Load(), first.AuditID)
+	}
+}
+
+// TestEngineRetryOfEveryConnector sends one write per starter connector, loses its answer and
+// asks again.
+func TestEngineRetryOfEveryConnector(t *testing.T) {
+	for connector, tt := range map[string]struct {
+		tool  string
+		retry bool
+	}{
+		"stripe-api": {"create_refund", true},
+		"stripe":     {"stripe_api_write", false},
+		"alpaca":     {"create_order", false},
+		"twilio":     {"create_message", false},
+	} {
+		// Whatever the vendor answers to the retry, the first call stays in doubt.
+		for _, status := range []int{400, 401, 404, 422, 429, 409, 500, 503} {
+			t.Run(fmt.Sprint(connector, " ", status), func(t *testing.T) {
+				f := setupConnector(t, connector, fmt.Sprintf(`version: 1
+name: p
+connector: %s
+rules:
+  - {id: writes, category: access_surface, effect: ALLOW, tools: [%s]}
+quotas:
+  - {id: one, tools: [%[2]s], window: 1h, max_calls: 1}
+`, connector, tt.tool))
+				c := f.refund("x", 100)
+				c.Connector, c.Tool = connector, tt.tool
+				_, key := f.do(c, engine.HTTPOutcome(502))
+				again, sameKey := f.do(c, engine.HTTPOutcome(status))
+				if tt.retry {
+					f.want(again, "")
+					if key == "" || sameKey != key {
+						t.Errorf("keys = %q and %q, want the same", key, sameKey)
+					}
+				} else if f.want(again, contracts.StatusInDoubtConflict); f.calls.Load() != 1 {
+					t.Error("the call went out twice")
+				}
+				id, err := contracts.ParseReservationID(strings.TrimPrefix(key, "ztg_res_"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				f.settle(id, released, inDoubt)
+				c.Args = map[string]any{"charge": "y"}
+				full, _ := f.do(c, engine.OutcomeDone)
+				f.want(full, contracts.StatusQuotaExceeded)
+				if err := f.q.Reconcile(t.Context(), f.tenant, id, false); err != nil {
+					t.Fatal(err)
+				}
+				free, _ := f.do(c, engine.OutcomeDone)
+				f.want(free, "")
+			})
+		}
 	}
 }
 

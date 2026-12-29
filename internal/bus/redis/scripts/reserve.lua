@@ -17,7 +17,9 @@ if a.write then
   local running, doubt = find_same(a.print, a.id)
   if running then return { 'RUNNING', running.id, running.audit } end
   if doubt then
-    if not (a.retry_safe and doubt.retry_safe and now - doubt.sent <= RETRY_WINDOW) then
+    -- If the policy asks for approval by now, only a call that was approved may repeat.
+    local approved = not a.approval or redis.call('HEXISTS', res_key(doubt.id), 'ticket') == 1
+    if not (approved and a.retry_safe and doubt.retry_safe and now - doubt.sent <= RETRY_WINDOW) then
       return { 'IN_DOUBT', doubt.id, doubt.audit }
     end
     -- The first attempt normally still counts. If a short window has dropped it, it needs
@@ -48,12 +50,11 @@ end
 local full = buckets_add(a.id, '+inf', a.hold)
 if #full > 0 then return { 'FULL', unpack(full) } end
 
-redis.call('HSET', res_key(a.id), 'state', 'RESERVED', 'audit', a.audit, 'keep', int(a.keep),
+redis.call('HSET', res_key(a.id), 'state', 'RESERVED', 'audit', a.audit,
   'deadline', int(now + a.hold), 'retry_safe', a.retry_safe and '1' or '0',
   'agent', a.agent, 'token', a.token)
 buckets_remember(a.id)
 if a.write then redis.call('HSET', res_key(a.id), 'print', a.print) end
-redis.call('PEXPIRE', res_key(a.id), int(a.hold + a.keep))
 redis.call('ZADD', open_key, int(now + a.hold), a.id)
 if a.approval then
   redis.call('HSET', res_key(a.id), 'ticket', a.approval)

@@ -75,7 +75,9 @@ local function buckets_add(id, score, hold)
   return full
 end
 
--- A reservation remembers its buckets as a JSON object of key to window.
+-- A reservation remembers its buckets as a JSON object of key to window. It must outlive
+-- all of them, also one that the policy gained later, or a call in doubt is forgotten while
+-- it still counts.
 local function buckets_of(id)
   return cjson.decode(redis.call('HGET', res_key(id), 'buckets') or '{}')
 end
@@ -83,7 +85,10 @@ end
 local function buckets_remember(id)
   local buckets = buckets_of(id)
   for _, q in ipairs(a.quotas) do buckets[q.key] = int(q.window) end
-  redis.call('HSET', res_key(id), 'buckets', cjson.encode(buckets))
+  local keep = math.max(a.keep, tonumber(redis.call('HGET', res_key(id), 'keep') or '0'))
+  redis.call('HSET', res_key(id), 'buckets', cjson.encode(buckets), 'keep', int(keep))
+  extend(res_key(id), keep + a.hold)
+  if a.print then extend(same_key(a.print), keep + a.hold) end
 end
 
 local function finish(id, state)
