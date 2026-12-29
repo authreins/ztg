@@ -35,7 +35,7 @@ func (c *Compiled) Summarize(agent contracts.AgentID) (Summary, bool) {
 		if len(tools) == 0 {
 			continue
 		}
-		line := describeMatch(r.Match, tools, r.when)
+		line := describeMatch(r.Match, tools, r.when, a.currency(r, tools))
 		switch r.Effect {
 		case contracts.EffectDeny:
 			s.Blocked = append(s.Blocked, line)
@@ -53,7 +53,7 @@ func (c *Compiled) Summarize(agent contracts.AgentID) (Summary, bool) {
 		if q.MaxCents != nil {
 			caps = append(caps, money(*q.MaxCents, q.Currency))
 		}
-		line := fmt.Sprintf("%s: at most %s every %s", describeMatch(q.Match, q.Tools, q.when), strings.Join(caps, " and "), window(q.WindowSeconds))
+		line := fmt.Sprintf("%s: at most %s every %s", describeMatch(q.Match, q.Tools, q.when, q.Currency), strings.Join(caps, " and "), window(q.WindowSeconds))
 		if q.Scope == contracts.QuotaScopeOrg {
 			line += ", shared by all agents"
 		}
@@ -80,7 +80,24 @@ func (a *agentPolicy) grants(connector, tool string) bool {
 	})
 }
 
-func describeMatch(m contracts.Match, tools []string, when *condition) string {
+// currency returns the only currency in which the calls of a rule can be made, or "" if no
+// money cap settles that. A call in any other currency than its cap's is denied.
+func (a *agentPolicy) currency(r rule, tools []string) string {
+	currency := ""
+	for _, tool := range tools {
+		i := slices.IndexFunc(a.quotas, func(q quota) bool {
+			return q.MaxCents != nil && len(q.Groups) == 0 && (q.Connector == "" || q.Connector == r.Connector) &&
+				(slices.Contains(q.Tools, "*") || slices.Contains(q.Tools, tool)) && (q.when == nil || r.when.requires(q.when))
+		})
+		if i < 0 || currency != "" && currency != a.quotas[i].Currency {
+			return ""
+		}
+		currency = a.quotas[i].Currency
+	}
+	return currency
+}
+
+func describeMatch(m contracts.Match, tools []string, when *condition, currency string) string {
 	what := strings.Join(tools, ", ")
 	if slices.Contains(tools, "*") {
 		what = "every tool"
@@ -94,7 +111,7 @@ func describeMatch(m contracts.Match, tools []string, when *condition) string {
 		line += ", for callers in " + strings.Join(m.Groups, " or ")
 	}
 	if when != nil {
-		line += ", " + when.describe()
+		line += ", " + when.describe(currency)
 	}
 	return line
 }
@@ -116,7 +133,8 @@ func plural(n int64, unit string) string {
 	return strconv.FormatInt(n, 10) + " " + unit
 }
 
-// money writes an amount in its currency's usual form, following ISO 4217.
+// money writes an amount in its currency's usual form, following ISO 4217. Dollars get their
+// sign: "$50.00", but "50.00 EUR".
 func money(c contracts.Cents, currency string) string {
 	digits := 2
 	switch currency {
@@ -126,8 +144,15 @@ func money(c contracts.Cents, currency string) string {
 		digits = 3
 	}
 	s := fmt.Sprintf("%0*d", digits+1, int64(c))
-	if digits > 0 {
-		s = s[:len(s)-digits] + "." + s[len(s)-digits:]
+	whole, fraction := s[:len(s)-digits], s[len(s)-digits:]
+	for i := len(whole) - 3; i > 0; i -= 3 {
+		whole = whole[:i] + "," + whole[i:]
 	}
-	return s + " " + currency
+	if digits > 0 {
+		whole += "." + fraction
+	}
+	if currency == "USD" {
+		return "$" + whole
+	}
+	return whole + " " + currency
 }

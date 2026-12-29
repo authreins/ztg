@@ -176,14 +176,33 @@ var operatorWords = map[string]string{
 
 // describe renders the condition in plain English. It quotes the source unchanged
 // when any part has no exact wording, so a summary never misstates a rule.
-func (c *condition) describe() string {
-	if text, ok := describe(c.expr); ok {
+// Amounts are in cents unless their currency is known.
+func (c *condition) describe(currency string) string {
+	if text, ok := describe(c.expr, currency); ok {
 		return "if " + text
 	}
 	return "if this holds: " + c.source
 }
 
-func describe(e ast.Expr) (string, bool) {
+// requires reports whether c can only hold if part does, because it is one of the conditions
+// that c joins with "and".
+func (c *condition) requires(part *condition) bool {
+	want, ok := describe(part.expr, "")
+	if c == nil || !ok {
+		return false
+	}
+	var joined func(e ast.Expr) bool
+	joined = func(e ast.Expr) bool {
+		if e.Kind() == ast.CallKind && e.AsCall().FunctionName() == operators.LogicalAnd {
+			return slices.ContainsFunc(e.AsCall().Args(), joined)
+		}
+		got, ok := describe(e, "")
+		return ok && got == want
+	}
+	return joined(c.expr)
+}
+
+func describe(e ast.Expr, currency string) (string, bool) {
 	switch e.Kind() {
 	case ast.IdentKind:
 		if e.AsIdent() == "tainted" {
@@ -194,19 +213,19 @@ func describe(e ast.Expr) (string, bool) {
 			return name + " is given", true
 		}
 	case ast.CallKind:
-		return describeCall(e.AsCall())
+		return describeCall(e.AsCall(), currency)
 	}
 	return "", false
 }
 
-func describeCall(c ast.CallExpr) (string, bool) {
+func describeCall(c ast.CallExpr, currency string) (string, bool) {
 	args := c.Args()
 	switch op := c.FunctionName(); op {
 	case operators.LogicalAnd, operators.LogicalOr:
 		word := map[string]string{operators.LogicalAnd: " and ", operators.LogicalOr: " or "}[op]
 		var parts []string
 		for _, a := range args {
-			text, ok := describe(a)
+			text, ok := describe(a, currency)
 			if !ok {
 				return "", false
 			}
@@ -241,7 +260,15 @@ func describeCall(c ast.CallExpr) (string, bool) {
 			return "", false
 		}
 		if left == attributeNames["amount_cents"] {
-			right += " cents"
+			cents := int64(-1)
+			if op != operators.In {
+				cents, _ = args[1].AsLiteral().Value().(int64)
+			}
+			if currency != "" && cents > 0 {
+				right = money(contracts.Cents(cents), currency)
+			} else {
+				right += " cents"
+			}
 		}
 		return left + " " + word + " " + right, true
 	}

@@ -231,9 +231,9 @@ func TestSaleHasNoAmount(t *testing.T) {
 func TestLimits(t *testing.T) {
 	lib := load(t)
 	for name, want := range map[string][]string{
-		"stripe-safe": {"create_refund on stripe-api: at most 1000.00 USD every 24 hours"},
+		"stripe-safe": {"create_refund on stripe-api: at most $1,000.00 every 24 hours"},
 		"alpaca-defensive": {
-			`create_order on alpaca, if "side" is "buy": at most 10000.00 USD every 24 hours`,
+			`create_order on alpaca, if "side" is "buy": at most $10,000.00 every 24 hours`,
 			"create_order on alpaca: at most 50 calls every 24 hours",
 		},
 		"twilio-anti-fraud": {
