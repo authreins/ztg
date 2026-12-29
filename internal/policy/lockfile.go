@@ -187,12 +187,17 @@ func (l *Lockfile) Approvals() []contracts.ApprovedTool {
 	return tools
 }
 
+// Define hashes an operation of an OpenAPI profile.
+func (op Operation) Define() (Definition, error) {
+	return Define(op.Tool, fmt.Appendf(nil, `{"name":%s,"method":%s,"path":%s}`, quote(op.Tool), quote(op.Method), quote(op.Path)))
+}
+
 // Offers lists the operations of an OpenAPI profile as tools, because a REST API has no list
 // of its own.
 func (p *Profile) Offers() ([]Definition, error) {
 	var all []Definition
 	for _, op := range p.Operations {
-		d, err := Define(op.Tool, fmt.Appendf(nil, `{"name":%s,"method":%s,"path":%s}`, quote(op.Tool), quote(op.Method), quote(op.Path)))
+		d, err := op.Define()
 		if err != nil {
 			return nil, fmt.Errorf("tool %.40q: %w", op.Tool, err)
 		}

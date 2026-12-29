@@ -38,7 +38,9 @@ rules:
   - {id: small, category: parameter_guard, effect: DENY, tools: [small], when: args.n > 10, reason: at most 10}
   - {id: team, category: access_surface, effect: ALLOW, tools: [team], groups: [finance]}
   - {id: other, category: access_surface, effect: ALLOW, connector: other, tools: ["*"]}
+  - {id: rest-ask, category: hitl_escalation, effect: REQUIRE_APPROVAL, connector: rest, tools: [ask]}
   - {id: rest, category: access_surface, effect: ALLOW, connector: rest, tools: ["*"]}
+  - {id: rest-version, category: parameter_guard, effect: DENY, connector: rest, tools: [create], when: '"X-Version" in args && args["X-Version"] == "blocked"'}
 `
 
 const shopProfile = `version: 1
@@ -788,7 +790,26 @@ func TestGatewayRefusesRequests(t *testing.T) {
 	}
 	status, _ = do("POST", mine, "Bearer x", body)
 	w.want("a bad token without a policy", status, 401)
+	w.policyErr = fmt.Errorf("load: %w", policy.ErrOldBundle)
+	status, out = do("POST", mine, good, body)
+	if status != 503 || !strings.Contains(out, "POLICY_UNAVAILABLE") || !strings.Contains(out, "older version of ZTG") || !strings.Contains(w.log.String(), "publish it again") {
+		t.Errorf("an old policy = %d %s", status, out)
+	}
 	w.policyErr = nil
+
+	// A call of a server's tool would be for another account without this header.
+	const buy = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"shop__buy","arguments":{"n":1}}}`
+	for header, ok := range map[string]bool{"Stripe-Account": false, "Stripe-Context": false, "Cookie": false, "Mcp-Method": true, "X-Request-Id": true} {
+		w.bus.events = nil
+		status, out := do("POST", mine, good, buy, header, "private")
+		e := w.bus.events
+		if status != 200 || strings.Contains(out, "INVALID_ARGUMENTS") == ok || strings.Contains(out, "private") {
+			t.Errorf("a call with %s = %d %s", header, status, out)
+		}
+		if !ok && (!strings.Contains(out, header) || len(e) != 1 || e[0].Tool != "buy" || e[0].DenyStatus != contracts.StatusInvalidArguments || !strings.Contains(string(e[0].RedactedArgs), header)) {
+			t.Errorf("a call with %s = %s, audited %+v", header, out, e)
+		}
+	}
 	w.clock.Store(int64(auth.DefaultTTL / time.Second))
 	status, _ = do("POST", mine, good, body)
 	w.want("expired", status, 401)

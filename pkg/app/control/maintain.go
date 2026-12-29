@@ -108,6 +108,9 @@ func (a *App) renewPolicy(ctx context.Context, id contracts.TenantID) error {
 	if err != nil {
 		return fmt.Errorf("the active policy cannot be renewed, publish it again: %w", err)
 	}
+	if active.TenantSlug == "" {
+		return policy.ErrOldBundle // the runtimes refuse it
+	}
 	current, err := a.bus.LatestBundle(ctx, id)
 	if errors.Is(err, engine.ErrCoordUnavailable) {
 		return err

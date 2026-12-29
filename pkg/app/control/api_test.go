@@ -17,6 +17,7 @@ import (
 	"github.com/authreins/ztg/internal/auth"
 	"github.com/authreins/ztg/internal/auth/login"
 	"github.com/authreins/ztg/internal/engine"
+	"github.com/authreins/ztg/internal/policy"
 	"github.com/authreins/ztg/internal/store/postgres"
 	"github.com/authreins/ztg/internal/tenant"
 	"github.com/authreins/ztg/packs"
@@ -384,6 +385,54 @@ func TestRollback(t *testing.T) {
 	}
 	c.refused("admin", "POST", "policy/rollback", body{"version": 1}, 409, "VERSION_UNREADABLE")
 	c.refused("admin", "GET", "policy/versions/1", nil, 409, "VERSION_UNREADABLE")
+}
+
+// TestPolicyFromBeforeTheSlug is about versions that lack the tenant's slug, which the runtimes
+// refuse.
+func TestPolicyFromBeforeTheSlug(t *testing.T) {
+	c := newConsole(idleGateway(t))
+	c.publishDraft()
+	key := c.api.keys.Policy
+	saved, err := c.api.store.PolicyVersion(c.ctx, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := policy.Open(key.Public().Key(), saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.TenantSlug = ""
+	old, err := policy.Sign(key.Private(), b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.admin.Exec(t.Context(), "UPDATE policy_versions SET payload = $1, signature = $2 WHERE version = 1", old.Payload, old.Signature); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := c.api.renewPolicy(c.ctx, c.id); !errors.Is(err, policy.ErrOldBundle) {
+		t.Errorf("renewPolicy = %v, want ErrOldBundle", err)
+	}
+	page := c.ok("GET", "policy", nil)
+	if p, _ := page["problem"].(string); !strings.Contains(p, "older version of ZTG") || page["changed"] != true {
+		t.Errorf("policy = %v", page)
+	}
+	c.refused("admin", "GET", "policy/versions/1", nil, 409, "VERSION_OUTDATED")
+	// With an old active version, a rollback has no slug to take from it.
+	if _, err := c.admin.Exec(t.Context(), `INSERT INTO policy_versions SELECT (jsonb_populate_record(p, '{"version": 2}')).* FROM policy_versions p WHERE version = 1`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.admin.Exec(t.Context(), "UPDATE tenant_policy_state SET active_version = 2"); err != nil {
+		t.Fatal(err)
+	}
+	c.refused("admin", "POST", "policy/rollback", body{"version": 1}, 409, "VERSION_OUTDATED")
+	c.publishDraft()
+	c.want("problem", c.ok("GET", "policy", nil)["problem"], nil)
+	c.want("rollback to the old one", c.ok("POST", "policy/rollback", body{"version": 1})["version"], 4)
+	c.want("problem", c.ok("GET", "policy", nil)["problem"], nil)
+	if err := c.api.renewPolicy(c.ctx, c.id); err != nil {
+		t.Error(err)
+	}
 }
 
 // TestNewMasterKey starts with a database whose policy another key signed.

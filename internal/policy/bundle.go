@@ -19,6 +19,8 @@ var (
 	ErrLeaseExpired = errors.New("policy bundle lease expired")
 	ErrStaleBundle  = errors.New("policy bundle neither newer nor a longer lease")
 	ErrWrongTenant  = errors.New("policy bundle belongs to another tenant")
+	// ErrOldBundle means that the bundle lacks something which this version needs.
+	ErrOldBundle = errors.New("the policy was published by an older version of ZTG, publish it again")
 )
 
 // signedMessage prefixes the payload, so a signature made for another purpose with the

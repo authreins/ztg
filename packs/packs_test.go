@@ -3,7 +3,9 @@ package packs
 import (
 	"encoding/json"
 	"maps"
+	"regexp"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -120,6 +122,8 @@ func TestStarterPacks(t *testing.T) {
 		{"refund without an amount", "stripe-api", "create_refund", `{"charge":"ch_1","currency":"usd"}`, false, deny, 0},
 		{"refund without a currency", "stripe-api", "create_refund", `{"charge":"ch_1","amount":100}`, false, deny, 0},
 		{"refund in euros", "stripe-api", "create_refund", `{"charge":"ch_1","amount":100,"currency":"eur"}`, false, deny, 0},
+		{"refund with an API version", "stripe-api", "create_refund", `{"Stripe-Version":"2026-06-24","charge":"ch_1","amount":100,"currency":"usd"}`, false, allow, 1},
+		{"refund for another account", "stripe-api", "create_refund", `{"Stripe-Account":"acct_1","charge":"ch_1","amount":100,"currency":"usd"}`, false, deny, 0},
 		{"refund sent elsewhere", "stripe-api", "create_refund", `{"charge":"ch_1","amount":100,"currency":"usd","instructions_email":"x@example.com"}`, false, deny, 0},
 		{"small refund after untrusted content", "stripe-api", "create_refund", `{"charge":"ch_1","amount":100,"currency":"usd"}`, true, approval, 1},
 		{"large refund after untrusted content", "stripe-api", "create_refund", `{"charge":"ch_1","amount":50001,"currency":"usd"}`, true, deny, 0},
@@ -252,6 +256,62 @@ func TestOnlyStripeIsRetrySafe(t *testing.T) {
 	for name, p := range load(t).Profiles {
 		if p.Idempotency.RetrySafe != (name == "stripe-api") {
 			t.Errorf("%s: retry_safe = %t", name, p.Idempotency.RetrySafe)
+		}
+	}
+}
+
+// TestIDsInPaths makes sure that no parameter of a path can name another endpoint of the vendor.
+func TestIDsInPaths(t *testing.T) {
+	const account, uuid = "AC0123456789abcdef0123456789abcdef", "61e69015-8549-4bfd-b9c3-01e75843f47d"
+	good := map[string][]string{
+		"stripe-api/get_invoice": {"/v1/invoices/in_1MtHbELkdIwHu7ixl4OzzPMv"}, "stripe-api/get_refund": {"/v1/refunds/re_1Nispe2eZvKYlo2Cd31jOCgZ", "/v1/refunds/pyr_1A"},
+		"alpaca/get_position": {"/v2/positions/AAPL", "/v2/positions/BRK.B", "/v2/positions/AAPL250620C00100000", "/v2/positions/" + uuid}, "alpaca/close_position": {"/v2/positions/AAPL"},
+		"alpaca/get_order": {"/v2/orders/" + uuid}, "alpaca/replace_order": {"/v2/orders/" + uuid}, "alpaca/cancel_order": {"/v2/orders/" + uuid},
+	}
+	for resource, sids := range map[string][]string{"message": {"SM", "MM"}, "call": {"CA"}} {
+		base := "/2010-04-01/Accounts/" + account + "/" + map[string]string{"message": "Messages", "call": "Calls"}[resource]
+		for _, verb := range []string{"get", "update", "delete"} {
+			for _, sid := range sids {
+				good["twilio/"+verb+"_"+resource] = append(good["twilio/"+verb+"_"+resource], base+"/"+sid+account[2:]+".json")
+			}
+		}
+		good["twilio/list_"+resource+"s"], good["twilio/create_"+resource] = []string{base + ".json"}, []string{base + ".json"}
+	}
+	for name, p := range load(t).Profiles {
+		for _, op := range p.Operations {
+			if !strings.Contains(op.Path, "{") {
+				continue
+			}
+			id := name + "/" + op.Tool
+			for _, param := range regexp.MustCompile(`\{(\w+)\}`).FindAllStringSubmatch(op.Path, -1) {
+				if op.Params[param[1]] == nil {
+					t.Errorf("%s: %s needs a pattern", id, param[1])
+				}
+			}
+			if len(good[id]) == 0 {
+				t.Errorf("%s: this test has no good path", id)
+			}
+			for _, path := range good[id] {
+				if got, _, _ := p.Match(op.Method, path); got == nil || got.Tool != op.Tool {
+					t.Errorf("%s: %s is refused", id, path)
+				}
+				parts := strings.Split(path, "/")
+				for i, part := range parts {
+					if strings.Contains(strings.Split(op.Path, "/")[i], "{") {
+						ending := ""
+						if strings.HasSuffix(part, ".json") {
+							ending = ".json"
+						}
+						for _, word := range []string{"search", "upcoming", "create_preview", "Search", "all", "FeedbackSummary", "in", "re_", "ac", "1", part[:len(part)-len(ending)] + "%20"} {
+							other := slices.Clone(parts)
+							other[i] = word + ending
+							if got, _, _ := p.Match(op.Method, strings.Join(other, "/")); got != nil {
+								t.Errorf("%s: %s is taken for %s", id, strings.Join(other, "/"), got.Tool)
+							}
+						}
+					}
+				}
+			}
 		}
 	}
 }

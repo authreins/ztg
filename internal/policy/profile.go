@@ -26,10 +26,23 @@ type Profile struct {
 	Version     int                     `yaml:"version"`
 	Name        string                  `yaml:"name"`
 	Kind        contracts.ConnectorKind `yaml:"kind"`
+	Auth        Auth                    `yaml:"auth"`
 	Idempotency Idempotency             `yaml:"idempotency"`
-	Operations  []Operation             `yaml:"operations"`
+	// Headers are the vendor's own headers that an agent may send. A call with any other one
+	// is refused, because it would mean something else without it.
+	Headers    map[string]HeaderUse `yaml:"headers"`
+	Operations []Operation          `yaml:"operations"`
 
 	byTool map[string]*Operation
+}
+
+// Auth is how a REST API wants its key. Without it, the key is a bearer token.
+type Auth struct {
+	// Scheme is bearer, basic or headers. For basic, the secret is "user:password".
+	Scheme string `yaml:"scheme"`
+	// Headers are those that hold the key. With more than one, the secret has a part for each,
+	// in the same order, with colons in between.
+	Headers []string `yaml:"headers"`
 }
 
 // Idempotency is how a write carries ZTG's idempotency key.
@@ -47,10 +60,16 @@ type Idempotency struct {
 // Operation is one tool. An OpenAPI tool is a method and path, and its arguments are
 // the path, query and body parameters together.
 type Operation struct {
-	Tool        string `yaml:"tool"`
-	Method      string `yaml:"method"`
-	Path        string `yaml:"path"`
-	ActionClass string `yaml:"action_class"`
+	Tool   string `yaml:"tool"`
+	Method string `yaml:"method"`
+	Path   string `yaml:"path"`
+	// Params are patterns for parameters of the path. A value must match as a whole, or the
+	// request is not this operation. Without one, "/invoices/{id}" is also "/invoices/search".
+	Params map[string]*pattern `yaml:"params"`
+	// Query names the fields that a request with a body has in its query. All others must be
+	// in the body, because a server may ignore one that is in the wrong place.
+	Query       []string `yaml:"query"`
+	ActionClass string   `yaml:"action_class"`
 	// Untrusted marks a tool whose result can hold text written by outsiders. Reading
 	// it taints the agent. A tool that the profile does not list is untrusted.
 	Untrusted     bool        `yaml:"untrusted"`
@@ -59,6 +78,8 @@ type Operation struct {
 	Symbol        *FieldSpec  `yaml:"symbol"`
 	OrderType     *FieldSpec  `yaml:"order_type"`
 	CountryPrefix *FieldSpec  `yaml:"country_prefix"`
+
+	route []segment // of an OpenAPI tool
 }
 
 // FieldSpec reads a text attribute from an argument, or gives it a fixed value. In Field and
@@ -114,6 +135,12 @@ func ParseProfile(data []byte) (*Profile, error) {
 	default:
 		return nil, fmt.Errorf("invalid idempotency strategy %q", p.Idempotency.Strategy)
 	}
+	if err := p.checkAuth(); err != nil {
+		return nil, err
+	}
+	if err := p.checkHeaders(); err != nil {
+		return nil, err
+	}
 	routes := map[string]bool{}
 	for i := range p.Operations {
 		op := &p.Operations[i]
@@ -124,14 +151,64 @@ func ParseProfile(data []byte) (*Profile, error) {
 		if err := op.check(p.Kind); err != nil {
 			return nil, fmt.Errorf("%s: %w", op.Tool, err)
 		}
-		if route := op.Method + " " + op.Path; p.Kind == contracts.ConnectorOpenAPI {
+		if p.Kind == contracts.ConnectorOpenAPI {
+			route := op.Method + " " + shape(op.route)
 			if routes[route] {
-				return nil, fmt.Errorf("%s: duplicate route %s", op.Tool, route)
+				return nil, fmt.Errorf("%s: duplicate route %s %s", op.Tool, op.Method, op.Path)
 			}
 			routes[route] = true
+			if p.Idempotency.Strategy == "body_field" && (op.hasParam(p.Idempotency.Name) || op.InQuery(p.Idempotency.Name)) {
+				return nil, fmt.Errorf("%s: the path or query has a parameter with the name of the idempotency field", op.Tool)
+			}
 		}
 	}
 	return p, nil
+}
+
+// headerPattern leaves out some characters that HTTP would allow but nobody uses.
+var headerPattern = regexp.MustCompile(`^[A-Za-z0-9-]{1,100}$`)
+
+// checkHeader refuses headers that are not free to use.
+func checkHeader(name string) error {
+	switch strings.ToLower(name) {
+	case "accept", "connection", "content-encoding", "content-length", "content-type", "expect", "host", "te", "trailer", "transfer-encoding", "upgrade", "user-agent":
+		return fmt.Errorf("the header %q has another meaning", name)
+	}
+	if !headerPattern.MatchString(name) {
+		return fmt.Errorf("invalid header %q", name)
+	}
+	return nil
+}
+
+func (p *Profile) checkAuth() error {
+	switch p.Auth.Scheme {
+	case "", "bearer", "basic", "headers":
+	default:
+		return fmt.Errorf("invalid auth scheme %q, want bearer, basic or headers", p.Auth.Scheme)
+	}
+	if p.Kind == contracts.ConnectorMCP && p.Auth.Scheme != "" {
+		// shortcut: MCP servers get a bearer token, revisit when someone needs one that wants
+		// something else. Its tools are listed before it has a profile.
+		return errors.New("auth is only for openapi")
+	}
+	if (p.Auth.Scheme == "headers") != (len(p.Auth.Headers) > 0) {
+		return errors.New("auth needs headers with the scheme headers, and only then")
+	}
+	used := map[string]bool{"authorization": p.Auth.Scheme != "headers"}
+	headers := p.Auth.Headers
+	if p.Idempotency.Strategy == "header" {
+		headers = append(slices.Clone(headers), p.Idempotency.Name)
+	}
+	for _, name := range headers {
+		if err := checkHeader(name); err != nil {
+			return err
+		}
+		if used[strings.ToLower(name)] {
+			return fmt.Errorf("the header %q is used twice", name)
+		}
+		used[strings.ToLower(name)] = true
+	}
+	return nil
 }
 
 func (op *Operation) check(kind contracts.ConnectorKind) error {
@@ -142,12 +219,24 @@ func (op *Operation) check(kind contracts.ConnectorKind) error {
 		return errors.New("an MCP tool has no method or path")
 	}
 	if kind == contracts.ConnectorOpenAPI {
-		if op.Method == "" || !strings.HasPrefix(op.Path, "/") {
-			return errors.New("method and path are required")
+		if !slices.Contains([]string{"GET", "POST", "PUT", "PATCH", "DELETE"}, op.Method) {
+			return fmt.Errorf("invalid method %q", op.Method)
+		}
+		var err error
+		if op.route, err = parseRoute(op.Path); err != nil {
+			return err
 		}
 		if (op.Method == "GET") != (op.ActionClass == ActionRead) {
 			return errors.New("GET, and nothing else, is a read")
 		}
+	}
+	for name := range op.Params {
+		if !op.hasParam(name) {
+			return fmt.Errorf("the path has no parameter %q", name)
+		}
+	}
+	if len(op.Query) > 0 && (kind != contracts.ConnectorOpenAPI || !op.HasBody()) {
+		return errors.New("query lists names, and only for a request with a body")
 	}
 	if a := op.Amount; a != nil && (a.MinorUnits == "") == (len(a.Product) == 0) {
 		return errors.New("amount needs either minor_units or product")
@@ -175,9 +264,25 @@ func (op *Operation) check(kind contracts.ConnectorKind) error {
 	return nil
 }
 
-// RetrySafe reports whether a call whose outcome is in doubt may be sent again. A connector
-// without a profile (nil) is not.
-func (p *Profile) RetrySafe() bool { return p != nil && p.Idempotency.RetrySafe }
+func (op *Operation) hasParam(name string) bool {
+	return slices.ContainsFunc(op.route, func(s segment) bool { return s.param == name })
+}
+
+// InQuery reports whether a request with a body has this field in its query. Case does not
+// matter, so that no field can pass for another one.
+func (op Operation) InQuery(name string) bool {
+	return slices.ContainsFunc(op.Query, func(q string) bool { return strings.EqualFold(q, name) })
+}
+
+// HasBody reports whether a request can carry fields in its body. ZTG adds none to a DELETE,
+// because some servers refuse that.
+func (op Operation) HasBody() bool { return op.Method != "GET" && op.Method != "DELETE" }
+
+// RetrySafe reports whether a call of a tool may be sent again when its outcome is in doubt. A
+// connector without a profile (nil) never says so, and a key that cannot be sent does not count.
+func (p *Profile) RetrySafe(tool string) bool {
+	return p != nil && p.Idempotency.RetrySafe && (p.Idempotency.Strategy != "body_field" || p.Operation(tool).HasBody())
+}
 
 // Knows reports whether the profile lists a tool.
 func (p *Profile) Knows(tool string) bool { return p != nil && p.byTool[tool] != nil }

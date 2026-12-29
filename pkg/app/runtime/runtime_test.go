@@ -369,40 +369,7 @@ func TestRuntimeApproval(t *testing.T) {
 	p.ready(url)
 	s := p.agent(url, c)
 
-	// decide answers the request that is open for this amount.
-	decide := func(amount int, approved bool) {
-		t.Helper()
-		var e contracts.AuditEvent
-		p.eventually("the console hears of the request", func() bool {
-			entries, err := p.rdb.XRevRange(t.Context(), "ztg:audit:stream", "+", "-").Result()
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, m := range entries {
-				for _, v := range m.Values {
-					text, _ := v.(string)
-					var got contracts.AuditEvent
-					if json.Unmarshal([]byte(text), &got) == nil && got.TenantID == c.id && got.Approval != nil && got.Approval.State == contracts.ApprovalPending && strings.Contains(string(got.RedactedArgs), fmt.Sprintf(`"n":%d}`, amount)) {
-						e = got
-						return true
-					}
-				}
-			}
-			return false
-		})
-		d := engine.Decision{ID: e.Approval.ID, Approved: approved}
-		if approved {
-			var err error
-			if d.Permit, err = auth.SignPermit(p.keys.HITL, auth.Permit{
-				Tenant: c.id, Approval: e.Approval.ID, Reservation: e.Reservation.ID, Agent: c.agent, Connector: e.Connector, Tool: e.Tool, ArgsSHA256: e.ArgsSHA256, ExpiresAt: e.Approval.ExpiresAt,
-			}); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if err := p.bus.Decide(t.Context(), c.id, d); err != nil {
-			t.Fatal(err)
-		}
-	}
+	decide := func(amount int, approved bool) { t.Helper(); p.decide(c, fmt.Sprintf(`"n":%d}`, amount), approved) }
 	type answer struct {
 		status contracts.DenyStatus
 		said   string
@@ -437,6 +404,144 @@ func TestRuntimeApproval(t *testing.T) {
 	s = p.agent(url, c)
 	p.want("the retry", <-pay(3), answer{"", "did pay"})
 	p.want("calls", p.called(), []string{`pay{"n":1}`, `pay{"n":3}`})
+}
+
+// state is what Redis says about the reservation of a call.
+func (p *plane) state(c *customer, id contracts.ReservationID) string {
+	p.Helper()
+	states, err := p.bus.States(p.Context(), c.id, []contracts.ReservationID{id})
+	if err != nil {
+		p.Fatal(err)
+	}
+	name, _ := states[id].MarshalText()
+	return string(name)
+}
+
+// TestApprovedAfterTheClientLeft approves a call that nobody waits for anymore. The approval is
+// for the next identical call, and only for one.
+func TestApprovedAfterTheClientLeft(t *testing.T) {
+	p := newPlane(t)
+	c := p.customer("acme")
+	url, _ := p.run(p.config())
+	p.ready(url)
+	s := p.agent(url, c)
+	ctx, leave := context.WithCancel(t.Context())
+	left := make(chan error, 1)
+	go func() {
+		_, err := s.CallTool(ctx, &mcp.CallToolParams{Name: "shop__pay", Arguments: map[string]any{"n": 1}})
+		left <- err
+	}()
+	e := p.asked(c, `"n":1}`)
+	leave()
+	if <-left == nil {
+		t.Error("the client got an answer")
+	}
+	time.Sleep(500 * time.Millisecond) // the runtime notices
+	p.answer(c, e, true)
+	time.Sleep(500 * time.Millisecond)
+	p.want("sent by the approval alone", p.called(), []string{})
+	p.want("still set aside", p.state(c, e.Reservation.ID), "RESERVED")
+	s = p.agent(url, c)
+	status, said := p.call(s, "pay", map[string]any{"n": 1})
+	p.want("the same call again", []any{status, said, p.state(c, e.Reservation.ID)}, []any{"", "did pay", "COMMITTED"})
+	p.want("sent", p.called(), []string{`pay{"n":1}`})
+
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	if _, err := s.CallTool(ctx, &mcp.CallToolParams{Name: "shop__pay", Arguments: map[string]any{"n": 1}}); err == nil {
+		t.Error("one approval was enough for two calls")
+	}
+	p.want("sent in the end", len(p.called()), 1)
+}
+
+// TestRuntimeRefusesOldPolicy publishes a policy as it was before it had the tenant's slug.
+func TestRuntimeRefusesOldPolicy(t *testing.T) {
+	p := newPlane(t)
+	c := p.customer("acme")
+	b, err := policy.Open(p.keys.Policy.Public().Key(), p.sign(c, func(*policy.Source) {}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.TenantSlug = ""
+	s, err := policy.Sign(p.keys.Policy.Private(), b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.bus.PublishBundle(t.Context(), p.keys.Policy.Public().Key(), c.id, s); err != nil {
+		t.Fatal(err)
+	}
+	url, _ := p.run(p.config())
+	p.ready(url)
+	token, _ := p.token(c)
+	for _, path := range []string{"/mcp", "/http/shop/v1/items"} {
+		r, err := http.NewRequestWithContext(t.Context(), "POST", url+"/t/acme/a/bot"+path, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Header.Set("Authorization", "Bearer "+token)
+		res, err := http.DefaultClient.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(res.Body)
+		_ = res.Body.Close()
+		if res.StatusCode != 503 || !strings.Contains(string(body), "POLICY_UNAVAILABLE") || !strings.Contains(string(body), "older version of ZTG") {
+			t.Errorf("%s = %d %s", path, res.StatusCode, body)
+		}
+	}
+	if !strings.Contains(p.log.String(), "publish it again") {
+		t.Error("the log does not say what to do")
+	}
+	p.publish(c, func(*policy.Source) {})
+	p.eventually("it works after publishing", func() bool { return p.post(url+"/t/acme/a/bot/mcp", token) != 503 })
+	p.want("calls before that", len(p.called()), 0)
+	status, said := p.call(p.agent(url, c), "look", nil)
+	p.want("a call after that", []any{status, said}, []any{"", "did look"})
+}
+
+// asked waits for the request to approve a call whose arguments have this text.
+func (p *plane) asked(c *customer, args string) (e contracts.AuditEvent) {
+	p.Helper()
+	p.eventually("the console hears of the request", func() bool {
+		entries, err := p.rdb.XRevRange(p.Context(), "ztg:audit:stream", "+", "-").Result()
+		if err != nil {
+			p.Fatal(err)
+		}
+		for _, m := range entries {
+			for _, v := range m.Values {
+				text, _ := v.(string)
+				var got contracts.AuditEvent
+				if json.Unmarshal([]byte(text), &got) == nil && got.TenantID == c.id && got.Approval != nil && got.Approval.State == contracts.ApprovalPending && strings.Contains(string(got.RedactedArgs), args) {
+					e = got
+					return true
+				}
+			}
+		}
+		return false
+	})
+	return e
+}
+
+// decide answers the request that is open for a call whose arguments have this text.
+func (p *plane) decide(c *customer, args string, approved bool) {
+	p.Helper()
+	p.answer(c, p.asked(c, args), approved)
+}
+
+func (p *plane) answer(c *customer, e contracts.AuditEvent, approved bool) {
+	p.Helper()
+	d := engine.Decision{ID: e.Approval.ID, Approved: approved}
+	if approved {
+		var err error
+		if d.Permit, err = auth.SignPermit(p.keys.HITL, auth.Permit{
+			Tenant: c.id, Approval: e.Approval.ID, Reservation: e.Reservation.ID, Agent: c.agent, Connector: e.Connector, Tool: e.Tool, ArgsSHA256: e.ArgsSHA256, ExpiresAt: e.Approval.ExpiresAt,
+		}); err != nil {
+			p.Fatal(err)
+		}
+	}
+	if err := p.bus.Decide(p.Context(), c.id, d); err != nil {
+		p.Fatal(err)
+	}
 }
 
 // redacted returns the audited arguments of a tenant's calls.

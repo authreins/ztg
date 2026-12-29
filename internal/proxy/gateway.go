@@ -72,8 +72,8 @@ type Gateway struct {
 	calls sync.WaitGroup
 }
 
-// Handler serves /t/{tenant}/a/{agent}/mcp. It keeps nothing between requests, so a client may
-// reach another runtime every time.
+// Handler serves /t/{tenant}/a/{agent}/mcp, and the REST APIs under /t/{tenant}/a/{agent}/http.
+// It keeps nothing between requests, so a client may reach another runtime every time.
 func (g *Gateway) Handler() http.Handler {
 	g.tools.client, g.tools.secrets, g.tools.log, g.tools.now = g.Client, g.Secrets, g.Log, g.Now
 	g.stopping, g.stop = context.WithCancel(context.Background())
@@ -83,7 +83,18 @@ func (g *Gateway) Handler() http.Handler {
 		DisableLocalhostProtection: true,
 	})
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /t/{tenant}/a/{agent}/mcp", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /t/{tenant}/a/{agent}/mcp", g.verified(func(w http.ResponseWriter, r *http.Request, d auth.Delegation, body []byte) {
+		r = r.WithContext(context.WithValue(r.Context(), callerKey{}, d))
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		h.ServeHTTP(w, r)
+	}))
+	mux.HandleFunc("/t/{tenant}/a/{agent}/http/{connector}/{path...}", g.verified(g.serveAPI))
+	return http.NewCrossOriginProtection().Handler(mux)
+}
+
+// verified passes on requests with a valid token, and with their whole body.
+func (g *Gateway) verified(next func(http.ResponseWriter, *http.Request, auth.Delegation, []byte)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		d, problem := g.authenticate(r)
@@ -103,11 +114,8 @@ func (g *Gateway) Handler() http.Handler {
 		}
 		_ = rc.SetReadDeadline(time.Time{}) // the call may take longer
 		defer func() { _ = rc.SetWriteDeadline(time.Time{}) }()
-		r = r.WithContext(context.WithValue(r.Context(), callerKey{}, d))
-		r.Body = io.NopCloser(bytes.NewReader(body))
-		h.ServeHTTP(patientWriter{w, rc}, r)
-	})
-	return http.NewCrossOriginProtection().Handler(mux)
+		next(patientWriter{w, rc}, r, d, body)
+	}
 }
 
 // Stop ends the calls that wait for a person, whose agents are told to ask again, and the reads.
@@ -140,6 +148,8 @@ func (g *Gateway) authenticate(r *http.Request) (auth.Delegation, *httpjson.Prob
 	switch {
 	case errors.Is(err, auth.ErrInvalidToken):
 		return d, &httpjson.Problem{Status: http.StatusUnauthorized, Code: "INVALID_TOKEN", Message: "The agent token is missing, expired or not for this address."}
+	case errors.Is(err, policy.ErrOldBundle):
+		return d, &httpjson.Problem{Status: http.StatusServiceUnavailable, Code: string(contracts.StatusPolicyUnavailable), Message: "The policy was published by an older version of ZTG. An operator must publish it again."}
 	case errors.Is(err, policy.ErrNoBundle):
 		return d, &httpjson.Problem{Status: http.StatusServiceUnavailable, Code: string(contracts.StatusPolicyUnavailable), Message: "No policy has been published yet.", RetryAfter: 5}
 	}
@@ -171,7 +181,7 @@ func (g *Gateway) server(r *http.Request) *mcp.Server {
 				return g.listTools(r.Context(), d)
 			case *mcp.CallToolRequest:
 				// ctx reaches the client. The request's own context tells when it is gone.
-				return g.callTool(r.Context(), d, req.Params, func(n int, msg string) {
+				return g.callTool(r.Context(), d, r.Header, req.Params, func(n int, msg string) {
 					_ = req.Session.NotifyProgress(ctx, &mcp.ProgressNotificationParams{ProgressToken: req.Params.GetProgressToken(), Progress: float64(n), Message: msg})
 				})
 			}
@@ -248,23 +258,24 @@ func anyTool(conn *policy.Connector, ok func(string) bool) bool {
 	return false
 }
 
-func (g *Gateway) callTool(ctx context.Context, d auth.Delegation, in *mcp.CallToolParamsRaw, progress func(int, string)) (mcp.Result, error) {
+func (g *Gateway) callTool(ctx context.Context, d auth.Delegation, header http.Header, in *mcp.CallToolParamsRaw, progress func(int, string)) (mcp.Result, error) {
 	leave := g.enter(d.Tenant)
 	if leave == nil {
-		return denied(&contracts.GracefulDenyPayload{
-			Status: contracts.StatusTooManyCalls, RetryAfter: 1, Violations: []contracts.Violation{{Message: "too many calls are running at once; try again in a moment"}},
-		}), nil
+		return denied(tooManyCalls()), nil
 	}
 	defer leave()
 	slug, tool, ok := strings.Cut(in.Name, separator)
 	if !ok || policy.CheckNames(slug, tool) != nil {
 		return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "unknown tool: names look like connector" + separator + "tool"}
 	}
+	unclear := ""
 	args, err := policy.ParseArgs(in.Arguments)
+	if err == nil {
+		// shortcut: no header is passed on to MCP servers, revisit when someone needs one.
+		_, err = vendorHeaders(header, nil, isMCPHeader)
+	}
 	if err != nil {
-		return denied(&contracts.GracefulDenyPayload{
-			Status: contracts.StatusInvalidArguments, RetryableWithModification: true, Violations: []contracts.Violation{{Message: err.Error()}},
-		}), nil
+		unclear, args = err.Error(), map[string]any{"reason": err.Error()}
 	}
 
 	ctx, cancel := context.WithCancel(ctx)
@@ -282,7 +293,7 @@ func (g *Gateway) callTool(ctx context.Context, d auth.Delegation, in *mcp.CallT
 	}
 	var answer reply
 	res := g.Engine.Do(ctx, engine.Call{
-		Agent: d, Connector: slug, Tool: tool, Args: args, OnWait: func() { waiting.Store(true) },
+		Agent: d, Connector: slug, Tool: tool, Args: args, Unclear: unclear, OnWait: func() { waiting.Store(true) },
 		Definition: func(ctx context.Context, conn *policy.Connector) (string, error) {
 			if conn.Kind != contracts.ConnectorMCP {
 				return "", nil // its tools are not called through this address
@@ -299,6 +310,12 @@ func (g *Gateway) callTool(ctx context.Context, d auth.Delegation, in *mcp.CallT
 		return denied(res.Deny), nil
 	}
 	return answer.toAgent(res.AuditID), nil
+}
+
+func tooManyCalls() *contracts.GracefulDenyPayload {
+	return &contracts.GracefulDenyPayload{
+		Status: contracts.StatusTooManyCalls, RetryAfter: 1, Violations: []contracts.Violation{{Message: "too many calls are running at once; try again in a moment"}},
+	}
 }
 
 // enter takes one of the tenant's places, or returns nil if there is none left.

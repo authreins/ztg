@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"encoding/json/jsontext"
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -177,7 +178,36 @@ func ParseArgs(raw []byte) (map[string]any, error) {
 	if err := convertNumbers(args); err != nil {
 		return nil, err
 	}
+	if err := CheckNoTwins(args); err != nil {
+		return nil, err
+	}
 	return args, nil
+}
+
+// CheckNoTwins refuses an object, at any depth, with two names that differ only in case. Some
+// servers take them for the same one, and could use the value that no rule has looked at.
+func CheckNoTwins(v any) error {
+	switch v := v.(type) {
+	case map[string]any:
+		seen := make(map[string]bool, len(v))
+		for name, el := range v {
+			folded := strings.ToLower(strings.ToUpper(name)) // both, for letters such as the long s
+			if seen[folded] {
+				return fmt.Errorf("%.100q is there more than once", name)
+			}
+			seen[folded] = true
+			if err := CheckNoTwins(el); err != nil {
+				return err
+			}
+		}
+	case []any:
+		for _, el := range v {
+			if err := CheckNoTwins(el); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func convertNumbers(v any) error {

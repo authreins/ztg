@@ -386,6 +386,31 @@ func TestAuditQueueDown(t *testing.T) {
 	f.want(f.do("ask", OutcomeDone), contracts.StatusAuditUnavailable, "reserve", "audit", "cancel", "audit")
 }
 
+// TestUnclear is about requests that ZTG cannot read for certain.
+func TestUnclear(t *testing.T) {
+	f := setup(t)
+	unclear := func(tool string) Result {
+		t.Helper()
+		c := f.call(tool)
+		c.Unclear, c.Args = "it is odd", map[string]any{"reason": "it is odd"}
+		return f.Do(t.Context(), c, func(context.Context, Dispatch) Outcome { f.bus.step("call"); return OutcomeDone })
+	}
+	for _, mode := range []contracts.Mode{contracts.ModeEnforce, contracts.ModeShadow} {
+		f.publish(int64(mode)+10, testPack, mode, contracts.CallerSharedBot)
+		for _, tool := range []string{"read", "write", "ask", "none"} {
+			r := unclear(tool)
+			f.want(r, contracts.StatusInvalidArguments, "audit")
+			e := f.last()
+			if !r.Deny.RetryableWithModification || r.Deny.Violations[0].Message != "it is odd" || e.ID != r.AuditID || e.Tool != tool || e.DenyStatus != contracts.StatusInvalidArguments ||
+				e.Decision != contracts.EffectDeny || e.Mode != contracts.ModeEnforce || e.Reservation != nil || e.PolicyVersion != int64(mode)+10 || !strings.Contains(string(e.RedactedArgs), "odd") {
+				t.Errorf("%v %s = %+v, audited %+v", mode, tool, r.Deny, e)
+			}
+		}
+	}
+	f.Revocations.Load(f.agent.Tenant, map[string]Switch{"tenant": {On: true, Version: 1}})
+	f.want(unclear("write"), contracts.StatusAgentRevoked, "audit")
+}
+
 func TestRefusals(t *testing.T) {
 	earlier, audit := contracts.NewReservationID(), contracts.NewAuditID()
 	conflict := func(running bool) error { return &ConflictError{Earlier: earlier, AuditID: audit, Running: running} }

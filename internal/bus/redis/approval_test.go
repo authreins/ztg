@@ -179,6 +179,9 @@ func TestApprovalExpires(t *testing.T) {
 				t.Error("an expired request was joined")
 			}
 			f.wantState(r.Approval, contracts.ApprovalExpired)
+			if approve { // but nobody came back for it
+				f.decide(next.Approval, true)
+			}
 			f.advance(hold)
 			if swept, err := f.q.Sweep(t.Context(), f.tenant); err != nil || !slices.Equal(swept, []Swept{{next.ID, released}}) {
 				t.Errorf("Sweep = %v, %v", swept, err)

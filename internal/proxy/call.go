@@ -156,11 +156,15 @@ func (r reply) toAgent(id contracts.AuditID) *mcp.CallToolResult {
 	if r.result != nil {
 		return r.result
 	}
+	return denied(r.payload(id))
+}
+
+func (r reply) payload(id contracts.AuditID) *contracts.GracefulDenyPayload {
 	p := &contracts.GracefulDenyPayload{Status: r.status, AuditID: id, Violations: []contracts.Violation{}}
 	for _, why := range r.why {
 		p.Violations = append(p.Violations, contracts.Violation{Message: why})
 	}
-	return denied(p)
+	return p
 }
 
 // heartbeat keeps the client from giving up while a call waits. It ends when stop is called.

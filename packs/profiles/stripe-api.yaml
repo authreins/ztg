@@ -4,11 +4,19 @@ version: 1
 name: stripe-api
 kind: openapi
 idempotency: {strategy: header, name: Idempotency-Key, retry_safe: true}
+# Stripe-Account and Stripe-Context are missing on purpose. They choose whose account a call is
+# for, so ZTG refuses calls with them.
+headers:
+  Stripe-Version: send
+  X-Stripe-Client-User-Agent: drop
+  X-Stripe-Client-Telemetry: drop
+# Stripe has endpoints such as /v1/invoices/search next to /v1/invoices/{invoice}, so an ID must
+# look like one.
 operations:
   - {tool: list_invoices, method: GET, path: /v1/invoices, action_class: read}
-  - {tool: get_invoice, method: GET, path: "/v1/invoices/{invoice}", action_class: read}
+  - {tool: get_invoice, method: GET, path: "/v1/invoices/{invoice}", params: {invoice: "in_[A-Za-z0-9_]{1,250}"}, action_class: read}
   - {tool: list_refunds, method: GET, path: /v1/refunds, action_class: read}
-  - {tool: get_refund, method: GET, path: "/v1/refunds/{refund}", action_class: read}
+  - {tool: get_refund, method: GET, path: "/v1/refunds/{refund}", params: {refund: "(re|pyr)_[A-Za-z0-9_]{1,250}"}, action_class: read}
   # Stripe lets a refund leave out its amount and currency. The size is then unknown, so
   # both count as missing.
   - tool: create_refund

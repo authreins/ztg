@@ -38,8 +38,8 @@ rules:
     category: parameter_guard
     effect: DENY
     tools: [create_refund]
-    when: '!args.all(k, k in ["charge", "payment_intent", "amount", "currency", "reason", "metadata"])'
-    reason: only charge, payment_intent, amount, currency, reason and metadata are allowed
+    when: '!args.all(k, k in ["charge", "payment_intent", "amount", "currency", "reason", "metadata", "Stripe-Version"])'
+    reason: only charge, payment_intent, amount, currency, reason and metadata are allowed, and the header Stripe-Version
   - id: refund-currency
     category: parameter_guard
     effect: DENY

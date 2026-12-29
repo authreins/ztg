@@ -57,10 +57,11 @@ func Build(src Source) (contracts.PolicyBundle, error) {
 }
 
 // Reissue makes a new version out of an older one, for a rollback. It takes the connectors
-// from now, because an address, a secret or an approved tool from back then may since have
-// turned out to be unsafe.
-func Reissue(b contracts.PolicyBundle, now []contracts.Connector, version int64, issuedAt time.Time, lease time.Duration) (contracts.PolicyBundle, error) {
-	b.Connectors, b.Version, b.IssuedAt, b.LeaseExpiresAt = now, version, issuedAt, issuedAt.Add(lease)
+// from the active one, because an address, a secret or an approved tool from back then may since
+// have turned out to be unsafe. The tenant's slug may be missing in an old version.
+func Reissue(b, active contracts.PolicyBundle, version int64, issuedAt time.Time, lease time.Duration) (contracts.PolicyBundle, error) {
+	b.TenantSlug, b.Connectors = active.TenantSlug, active.Connectors
+	b.Version, b.IssuedAt, b.LeaseExpiresAt = version, issuedAt, issuedAt.Add(lease)
 	return seal(b)
 }
 
@@ -170,6 +171,9 @@ type quota struct {
 // Compile checks a bundle and compiles its conditions. Any invalid part fails the
 // whole bundle, so a broken deny rule is never skipped.
 func Compile(b contracts.PolicyBundle) (*Compiled, error) {
+	if b.TenantSlug == "" {
+		return nil, ErrOldBundle
+	}
 	if b.TenantID.IsZero() || !slugPattern.MatchString(b.TenantSlug) || b.Version <= 0 || b.PolicySHA256 == "" || !b.LeaseExpiresAt.After(b.IssuedAt) {
 		return nil, errors.New("a bundle needs a tenant and its slug, a positive version, a policy hash and a lease")
 	}

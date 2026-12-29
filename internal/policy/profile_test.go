@@ -149,6 +149,71 @@ func TestUnknownToolIsAnUntrustedWrite(t *testing.T) {
 	}
 }
 
+func TestAuth(t *testing.T) {
+	const text = "version: 1\nname: p\nkind: openapi\nauth: AUTH\nidempotency: {strategy: header, name: Idempotency-Key}\noperations: []\n"
+	for _, auth := range []string{"{}", "{scheme: bearer}", "{scheme: basic}", "{scheme: headers, headers: [X-A]}", "{scheme: headers, headers: [Authorization, X-B]}"} {
+		if _, err := ParseProfile([]byte(strings.Replace(text, "AUTH", auth, 1))); err != nil {
+			t.Errorf("%s: %v", auth, err)
+		}
+	}
+	if _, err := ParseProfile([]byte("version: 1\nname: p\nkind: mcp\nauth: {scheme: basic}\nidempotency: {strategy: none}\noperations: []\n")); err == nil {
+		t.Error("an MCP profile with auth, which nobody would use, was accepted")
+	}
+}
+
+// TestRetrySafe: a call is not safe to repeat if the key that makes it so cannot be sent.
+func TestRetrySafe(t *testing.T) {
+	for strategy, want := range map[string]bool{"{strategy: header, name: X-Key, retry_safe: true}": true, "{strategy: body_field, name: ref, retry_safe: true}": false, "{strategy: body_field, name: ref}": false} {
+		p, err := ParseProfile([]byte("version: 1\nname: p\nkind: openapi\nidempotency: " + strategy + `
+operations:
+  - {tool: pay, method: POST, path: /a, action_class: write}
+  - {tool: drop, method: DELETE, path: /a, action_class: write}
+`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.RetrySafe("drop") != want || p.RetrySafe("pay") != strings.Contains(strategy, "retry_safe") {
+			t.Errorf("%s: DELETE %t, POST %t", strategy, p.RetrySafe("drop"), p.RetrySafe("pay"))
+		}
+	}
+	if (*Profile)(nil).RetrySafe("pay") {
+		t.Error("a connector without a profile is safe")
+	}
+}
+
+func TestHeaders(t *testing.T) {
+	if _, err := ParseProfile([]byte("version: 1\nname: p\nkind: mcp\nidempotency: {strategy: none}\nheaders: {X-A: send}\noperations: []\n")); err == nil {
+		t.Error("an MCP profile with headers was accepted")
+	}
+	if p, err := ParseProfile([]byte("version: 1\nname: p\nkind: openapi\nidempotency: {strategy: body_field, name: ref}\noperations: []\n")); err != nil || p.ReplacesHeader("ref") {
+		t.Errorf("a field in the body counts as a header, %v", err)
+	}
+	p, err := ParseProfile([]byte("version: 1\nname: p\nkind: openapi\nidempotency: {strategy: header, name: X-Key}\nheaders: {X-Version: send, X-Stats: drop}\noperations: []\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]struct {
+		known string
+		use   HeaderUse
+		own   bool
+	}{
+		"X-Version": {"X-Version", HeaderSend, false}, "x-version": {"X-Version", HeaderSend, false}, "X-STATS": {"X-Stats", HeaderDrop, false}, "x-key": {"", "", true}, "Stripe-Account": {},
+	} {
+		if known, use := p.Header(name); known != want.known || use != want.use || p.ReplacesHeader(name) != want.own {
+			t.Errorf("%s = %q %q %t, want %+v", name, known, use, p.ReplacesHeader(name), want)
+		}
+	}
+	for name, want := range map[string]bool{
+		"Accept": true, "User-Agent": true, "authorization": true, "X-Forwarded-For": true, "x-request-id": true, "Traceparent": true, "Sec-Fetch-Mode": true, "CF-Ray": true,
+		"Stripe-Account": false, "Stripe-Context": false, "Stripe-Version": false, "Cookie": false, "Content-Encoding": false, "X-Http-Method-Override": false, "X-Api-Key": false,
+		"If-Match": false, "Range": false, "Prefer": false, "X-Forwarded": false, "Idempotency-Key": false, "": false, "X-Amz-Target": false, "Proxy-Authorization": false,
+	} {
+		if TransportHeader(name) != want {
+			t.Errorf("TransportHeader(%q) = %t", name, !want)
+		}
+	}
+}
+
 func TestParseProfileRejects(t *testing.T) {
 	const good = `version: 1
 name: p
@@ -166,6 +231,20 @@ operations:
 		"name":                   {"name: p\n", "name: P!\n"},
 		"kind":                   {"kind: openapi", "kind: stdio"},
 		"unknown field":          {"path: /a, action_class: read", "path: /a, action_class: read, extra: 1"},
+		"duplicate shape":        {"path: /a, action_class: read}", "path: '/{x}', action_class: read}\n  - {tool: z, method: GET, path: '/{y}', action_class: read}"},
+		"bad route":              {"path: /a, action_class: read", "path: /a/../b, action_class: read"},
+		"unknown method":         {"method: POST", "method: post"},
+		"unknown auth":           {"kind: openapi", "kind: openapi\nauth: {scheme: digest}"},
+		"auth without headers":   {"kind: openapi", "kind: openapi\nauth: {scheme: headers}"},
+		"headers alone":          {"kind: openapi", "kind: openapi\nauth: {headers: [X-A]}"},
+		"basic with headers":     {"kind: openapi", "kind: openapi\nauth: {scheme: basic, headers: [X-A]}"},
+		"the same header twice":  {"kind: openapi", "kind: openapi\nauth: {scheme: headers, headers: [X-A, x-a]}"},
+		"key in the ID header":   {"kind: openapi", "kind: openapi\nauth: {scheme: headers, headers: [x-key]}"},
+		"key as the host":        {"kind: openapi", "kind: openapi\nauth: {scheme: headers, headers: [Host]}"},
+		"not a header":           {"kind: openapi", "kind: openapi\nauth: {scheme: headers, headers: ['X A']}"},
+		"ID over the key":        {"name: X-Key", "name: authorization"},
+		"ID as a length":         {"name: X-Key", "name: Content-Length"},
+		"ID also in the path":    {"strategy: header, name: X-Key}\noperations:", "strategy: body_field, name: ref}\noperations:\n  - {tool: z, method: PUT, path: '/b/{ref}', action_class: write}"},
 		"unknown strategy":       {"strategy: header", "strategy: query"},
 		"strategy without name":  {", name: X-Key", ""},
 		"none with a name":       {"strategy: header", "strategy: none"},
@@ -177,6 +256,24 @@ operations:
 		"unknown action class":   {"action_class: write", "action_class: destroy"},
 		"no path":                {"method: GET, path: /a", "method: GET"},
 		"MCP tool with a route":  {"kind: openapi", "kind: mcp"},
+		"unknown header use":     {"kind: openapi", "kind: openapi\nheaders: {X-A: keep}"},
+		"no header use":          {"kind: openapi", "kind: openapi\nheaders: {X-A: }"},
+		"two spellings":          {"kind: openapi", "kind: openapi\nheaders: {X-A: send, x-a: drop}"},
+		"sent key":               {"kind: openapi", "kind: openapi\nauth: {scheme: headers, headers: [X-A]}\nheaders: {x-a: send}"},
+		"sent ID":                {"kind: openapi", "kind: openapi\nheaders: {x-key: send}"},
+		"sent token":             {"kind: openapi", "kind: openapi\nauth: {scheme: headers, headers: [X-A]}\nheaders: {Authorization: send}"},
+		"sent cookies":           {"kind: openapi", "kind: openapi\nheaders: {Cookie: send}"},
+		"sent length":            {"kind: openapi", "kind: openapi\nheaders: {Content-Length: send}"},
+		"sent proxy header":      {"kind: openapi", "kind: openapi\nheaders: {X-Forwarded-For: send}"},
+		"dropped encoding":       {"kind: openapi", "kind: openapi\nheaders: {Content-Encoding: drop}"},
+		"odd header":             {"kind: openapi", "kind: openapi\nheaders: {'X A': send}"},
+		"pattern for nothing":    {"path: /a, action_class: read", "path: '/{x}', params: {y: a}, action_class: read"},
+		"empty pattern":          {"path: /a, action_class: read", "path: '/{x}', params: {x: }, action_class: read"},
+		"bad path pattern":       {"path: /a, action_class: read", "path: '/{x}', params: {x: '('}, action_class: read"},
+		"pattern without path":   {"path: /a, action_class: read", "path: /a, params: {'': a}, action_class: read"},
+		"query of a read":        {"path: /a, action_class: read", "path: /a, query: [x], action_class: read"},
+		"query without a name":   {"path: /a, action_class: write", "path: /a, query: [''], action_class: write"},
+		"ID in the query":        {"strategy: header, name: X-Key}\noperations:", "strategy: body_field, name: ref}\noperations:\n  - {tool: z, method: PUT, path: /b, query: [Ref], action_class: write}"},
 		"two amount sources":     {"minor_units: n", "minor_units: n, product: [a]"},
 		"no amount source":       {"{minor_units: n}", "{only_if: {a: b}}"},
 		"field and value":        {"{field: c}", "{field: c, value: USD}"},

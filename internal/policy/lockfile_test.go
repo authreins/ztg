@@ -225,14 +225,21 @@ func TestConnectorsInABundle(t *testing.T) {
 
 	// A rollback brings the rules back, but not the connectors.
 	now := []contracts.Connector{connector(func(c *contracts.Connector) { c.Tools = nil })}
-	back, err := Reissue(b, now, 7, b.IssuedAt, time.Hour)
+	active := b
+	active.Connectors = now
+	b.TenantSlug = "" // as in bundles from before there was one
+	back, err := Reissue(b, active, 7, b.IssuedAt, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c, err := Compile(back); err != nil || c.Connector("shop").ApprovedSHA256("look") != "" || c.Connector("bare") != nil || len(back.Agents) != len(b.Agents) || back.Version != 7 {
+	if c, err := Compile(back); err != nil || c.Connector("shop").ApprovedSHA256("look") != "" || c.Connector("bare") != nil || len(back.Agents) != len(b.Agents) || back.Version != 7 || back.TenantSlug != active.TenantSlug {
 		t.Errorf("after a rollback = %+v, %v", back, err)
 	}
-	if back, err = Reissue(b, nil, 7, b.IssuedAt, time.Hour); err != nil || !Unchanged(none, back) {
+	if _, err := Reissue(active, b, 7, b.IssuedAt, time.Hour); !errors.Is(err, ErrOldBundle) {
+		t.Errorf("an old active version = %v, want ErrOldBundle", err)
+	}
+	active.Connectors = nil
+	if back, err = Reissue(b, active, 7, b.IssuedAt, time.Hour); err != nil || !Unchanged(none, back) {
 		t.Errorf("without connectors = %+v, %v", back, err)
 	}
 

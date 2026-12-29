@@ -220,7 +220,7 @@ func (a *App) showPolicy(r *request) (any, error) {
 	answer.Problem = p.problem
 	if p.draft != nil {
 		answer.DraftSHA256 = p.draftBundle.PolicySHA256
-		answer.Changed = !policy.Unchanged(p.draftBundle, p.activeBundle)
+		answer.Changed = p.published == nil || !policy.Unchanged(p.draftBundle, p.activeBundle)
 	}
 	for _, agent := range agents {
 		answer.Agents = append(answer.Agents, agentView{agent.ID, agent.Slug, summary(p.published, agent.ID), summary(p.draft, agent.ID)})
@@ -305,8 +305,13 @@ func (a *App) openVersion(r *request, version int64) (contracts.PolicyBundle, *p
 		return b, nil, err
 	}
 	c, err := policy.Compile(b)
+	if errors.Is(err, policy.ErrOldBundle) {
+		err = errOldVersion
+	}
 	return b, c, err
 }
+
+var errOldVersion = &httpjson.Problem{Status: http.StatusConflict, Code: "VERSION_OUTDATED", Message: "This version was published by an older version of ZTG. Publish the policy again."}
 
 func (a *App) openBundle(s contracts.SignedBundle, id contracts.TenantID) (contracts.PolicyBundle, error) {
 	b, err := policy.Open(a.keys.Policy.Public().Key(), s)
@@ -378,7 +383,11 @@ func (a *App) rollBackPolicy(r *request) (any, error) {
 		if err != nil {
 			return b, err
 		}
-		return policy.Reissue(b, active.Connectors, version, time.Now().UTC(), policyLease)
+		b, err = policy.Reissue(b, active, version, time.Now().UTC(), policyLease)
+		if errors.Is(err, policy.ErrOldBundle) { // the active one is
+			err = errOldVersion
+		}
+		return b, err
 	})
 }
 

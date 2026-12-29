@@ -100,6 +100,9 @@ type Call struct {
 	// "" if it does not offer the tool. Only the approved definition may be called. It returns
 	// ErrUpstreamUnavailable or ErrSecretUnavailable if it cannot tell.
 	Definition func(context.Context, *policy.Connector) (string, error)
+	// Unclear is set if the request cannot be read for certain, and says why. The call is then
+	// refused and recorded. Args need not be the agent's in that case.
+	Unclear string
 	// OnWait may be nil. It is called when the call starts to wait for a person.
 	OnWait func()
 }
@@ -238,6 +241,10 @@ func (r *run) evaluate(ctx context.Context) error {
 		r.human = a.Human.Sub
 	}
 	r.version = p.Version()
+	if why := r.call.Unclear; why != "" { // also in shadow mode: nobody knows what to send
+		r.decision = policy.Decision{Mode: contracts.ModeEnforce, Status: contracts.StatusInvalidArguments, Retryable: true, Violations: []contracts.Violation{{Message: why}}}
+		return denyError{r.decision}
+	}
 	r.connector = p.Connector(r.call.Connector)
 	r.op = r.connector.Operation(r.call.Tool)
 	r.attrs = r.op.Attributes(r.call.Args)
@@ -288,7 +295,7 @@ func (r *run) reserve(ctx context.Context) error {
 	req := ReserveRequest{
 		ID: contracts.NewReservationID(), AuditID: r.id, Tenant: a.Tenant, Agent: a.Agent, Token: a.ID,
 		Connector: r.call.Connector, Tool: r.call.Tool, ArgsSHA256: r.argsHash,
-		Write: r.write(), RetrySafe: r.connector.Profile.RetrySafe(),
+		Write: r.write(), RetrySafe: r.connector.Profile.RetrySafe(r.call.Tool),
 		Quotas: r.decision.Quotas, Amount: r.attrs.AmountCents, Hold: sendWindow,
 	}
 	if r.needsApproval() {

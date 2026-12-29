@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -331,6 +332,8 @@ func TestBuildRejects(t *testing.T) {
 		breakIt(&src)
 		if _, err := Build(src); err == nil {
 			t.Errorf("%s: accepted", name)
+		} else if errors.Is(err, ErrOldBundle) != (name == "no tenant slug") {
+			t.Errorf("%s: %v", name, err)
 		}
 	}
 }
@@ -343,10 +346,15 @@ func TestParseArgs(t *testing.T) {
 	if got["n"] != int64(9007199254740993) || got["f"] != 1.5 || got["o"].(map[string]any)["l"].([]any)[0] != int64(1) {
 		t.Errorf("got %#v", got)
 	}
+	if _, err := ParseArgs([]byte(`{"a":{"b":1},"b":{"a":1},"l":[{"a":1},{"a":2,"A1":3}]}`)); err != nil {
+		t.Errorf("the same name in different places: %v", err)
+	}
 	if got, err := ParseArgs(nil); err != nil || len(got) != 0 {
 		t.Errorf("no arguments = %v, %v; want an empty map", got, err)
 	}
-	for _, bad := range []string{`{"a":1,"a":2}`, `{"o":{"a":1,"\u0061":2}}`, `[1]`, `null`, `{} {}`, `{"a":`, `{"n":9223372036854775808}`, `{"n":1e999}`} {
+	for _, bad := range []string{`{"a":1,"a":2}`, `{"o":{"a":1,"\u0061":2}}`, `[1]`, `null`, `{} {}`, `{"a":`, `{"n":9223372036854775808}`, `{"n":1e999}`,
+		`{"to":1,"To":2}`, `{"o":{"amount":1,"Amount":9000}}`, `{"l":[{"a":{"b":1,"B":2}}]}`, `{"s":1,"\u017f":2}`, `{"k":1,"\u212a":2}`,
+	} {
 		if got, err := ParseArgs([]byte(bad)); err == nil {
 			t.Errorf("ParseArgs(%s) = %v, want an error", bad, got)
 		}
