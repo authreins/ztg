@@ -15,7 +15,9 @@
   --color-primary: #121317;
   --color-primary-foreground: #fff;
   --color-deep: #2a2b30;
+  --color-deep-foreground: #f4f4f5;
   --color-ok: #047857;
+  --color-ok-soft: #e8f6f0;
   --color-wait: #9a5b00;
   --color-wait-soft: #fdf3df;
   --color-destructive: #c01f45;
@@ -35,6 +37,13 @@
   :focus-visible {
     outline: 2px solid var(--color-ring);
     outline-offset: 2px;
+  }
+  /* The browser's own arrow sticks to the edge, whatever the padding. */
+  select {
+    appearance: none;
+    padding-right: 2.5rem;
+    background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%2355575f' stroke-width='1.6'%3E%3Cpath d='m2.5 4.5 3.5 3.5 3.5-3.5'/%3E%3C/svg%3E")
+      right 0.9rem center / 0.75rem no-repeat;
   }
   button:not(:disabled) {
     cursor: pointer;

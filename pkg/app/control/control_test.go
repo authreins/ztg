@@ -65,7 +65,7 @@ func newConfig(t *testing.T) Config {
 	}
 	u.Path = "/" + name
 	return Config{
-		ListenAddr: "127.0.0.1:0", PublicURL: "http://localhost:3000",
+		ListenAddr: "127.0.0.1:0", PublicURL: "http://localhost:3000", GatewayURL: "https://gateway.test",
 		// The other tests give the roles this password too, and the roles are shared.
 		AdminDatabaseURL: u.String(), DatabasePassword: "ztg_dev_only", MasterKey: bytes.Repeat([]byte{7}, 32),
 		RedisURL: testRedisURL, bcryptCost: bcrypt.MinCost, maintainPause: 50 * time.Millisecond,
@@ -333,8 +333,8 @@ func TestConfigFromEnv(t *testing.T) {
 	if yes, err := proxy.AllowPrivate("yes"); yes || err == nil {
 		t.Errorf("ALLOW_PRIVATE_UPSTREAMS=yes = %t, %v", yes, err)
 	}
-	if cfg.ListenAddr != ":8080" || cfg.PublicURL != "http://localhost:3000" {
-		t.Errorf("defaults = %q, %q", cfg.ListenAddr, cfg.PublicURL)
+	if cfg.ListenAddr != ":8080" || cfg.PublicURL != "http://localhost:3000" || cfg.GatewayURL != "http://localhost:8443" {
+		t.Errorf("defaults = %q, %q, %q", cfg.ListenAddr, cfg.PublicURL, cfg.GatewayURL)
 	}
 	u, err := roleURL(cfg, appRole)
 	if want := "postgres://ztg_app:p%40ss%2Fword@db:5432/ztg?sslmode=require"; err != nil || u != want {
@@ -357,6 +357,7 @@ func TestConfigFromEnv(t *testing.T) {
 		{"ZTG_MASTER_KEY", ""},
 		{"ZTG_MASTER_KEY", "s3cret"},
 		{"ALLOW_PRIVATE_UPSTREAMS", "yes"},
+		{"ZTG_GATEWAY_URL", "gateway.example.com?s3cret"},
 	} {
 		_, err := ConfigFromEnv(env(tc.name, tc.value))
 		if err == nil || !strings.Contains(err.Error(), tc.name) || strings.Contains(err.Error(), "s3cret") {

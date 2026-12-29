@@ -7,7 +7,7 @@ Status Legend: `[ ]` Todo | `[~]` In Progress | `[x]` Verified (`GOWORK=off make
 One path, finished before anything else: Claude Code asks for a refund through ZTG, a person approves it in the console, ZTG sends it to Stripe with a key from AWS Secrets Manager, and the audit log shows it. All of it starts with `docker compose up`.
 
 - [~] **R1: refunds through Stripe's MCP server.** Done: `stripe-safe` allows `stripe_api_write` with `stripe_api_operation_id: PostRefunds` and nothing else, reads the amount from `parameters.amount`, and has one daily cap over MCP and REST. Checked in a Stripe sandbox with a normal secret key (`TestStripeSandbox`, with the key in `ZTG_TEST_STRIPE_KEY`). Left: the same test with an agent key, because from 2027-01-11 Stripe's MCP server takes no others. It shows whether sandboxes offer such keys, and what Stripe answers when it wants to approve a refund itself. Until then, that answer leaves the call `IN_DOUBT`, and a repeat with `human_confirmation` is denied.
-- [ ] **R2: the console for this path.** Connector setup, agents and policy (YAML editor, `Simulate`, publish), approvals, and activity (live events and the audit log).
+- [x] **R2: the console for this path.** Connector setup, agents and policy (YAML editor, `Simulate`, publish and roll back), approvals and calls in doubt, live events, the audit log, and the kill-switch. Checked in Chrome from an empty database to a $250.00 refund in a Stripe sandbox. Left for R4: a key from the real AWS Secrets Manager.
 - [ ] **R3: packaging.** Docker images, one `docker-compose.yml`, and a quick start that somebody else can follow in 10 minutes.
 - [ ] **R4: the whole path with real services.** A Stripe sandbox, and the key in AWS Secrets Manager.
 
@@ -64,6 +64,7 @@ The milestones below record what is done, and hold the postponed work.
 
 - [~] **M4 — Next.js 16 Console (`apps/web`)**
   - Reads `GET /api/v1/capabilities` on load for feature/edition gating; local login, with every session verified in `ztg-control`.
+  - Done: local login and the screens of R2. Left: `GET /api/v1/capabilities`, Org Guardrails and agent overrides (only through the API so far), drafting a pack from an unknown server's tools, tokens for the people behind a shared bot, the visual builder, `/runtime`, and changing a password.
   - Focused views: `/live` (SSE executions + trace drawer), `/approvals` (live HITL queue + countdown), `/agents` (3-Object creator + deterministic plain-English Effective Surface + 1-click `claude mcp add` / Hermes snippets + Rotate/Revoke + Clear Taint + per-agent Kill-Switch), `/policies` (5-category visual builder + YAML + `Simulate` + Publish/Rollback), `/connectors` (guided "Add connector" flow, BYO Vault AWS STS snippet + Connector Profiles + `ztg.lock.json` quarantine), `/audit` (hash-chain verifier) + `/runtime` (fleet heartbeats & logs).
   - Exit criteria: `npm run lint && npm run typecheck && npm run build` + full browser click-through green.
 

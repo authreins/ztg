@@ -78,6 +78,8 @@ func (a *App) stream(r *request, kind string, next func() ([]streamEvent, error)
 	}
 
 	r.w.Header().Set("Content-Type", "text/event-stream")
+	// The console's own server would compress the stream, and so hold events back.
+	r.w.Header().Set("Cache-Control", "no-store, no-transform")
 	r.w.Header().Set("X-Accel-Buffering", "no") // a proxy such as nginx must pass events on at once
 	out := http.NewResponseController(r.w)
 	send := func(text string) error {

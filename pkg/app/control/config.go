@@ -9,6 +9,7 @@ import (
 
 	"github.com/authreins/ztg/internal/auth"
 	"github.com/authreins/ztg/internal/bus/redis"
+	"github.com/authreins/ztg/internal/httpjson"
 	"github.com/authreins/ztg/internal/proxy"
 )
 
@@ -17,6 +18,9 @@ type Config struct {
 	ListenAddr string
 	// PublicURL is where browsers open the console.
 	PublicURL string
+	// GatewayURL is where agents reach ztg-runtime. The console shows it to people who connect
+	// an agent.
+	GatewayURL string
 	// AdminDatabaseURL may change the schema. It is used only to migrate on startup.
 	AdminDatabaseURL string
 	// DatabasePassword is set for the two restricted roles that everything else uses.
@@ -47,6 +51,10 @@ func ConfigFromEnv(getenv func(string) string) (Config, error) {
 		RedisURL:         getenv("ZTG_REDIS_URL"),
 	}
 	var errs []error
+	var err error
+	if cfg.GatewayURL, err = httpjson.Origin(cmp.Or(getenv("ZTG_GATEWAY_URL"), "http://localhost:8443")); err != nil {
+		errs = append(errs, errors.New("ZTG_GATEWAY_URL must start with https:// or http://"))
+	}
 	if _, err := roleURL(cfg, appRole); err != nil {
 		errs = append(errs, err)
 	}
@@ -56,7 +64,6 @@ func ConfigFromEnv(getenv func(string) string) (Config, error) {
 	if _, err := redis.ParseURL(cfg.RedisURL); err != nil {
 		errs = append(errs, fmt.Errorf("ZTG_REDIS_URL: %w", err))
 	}
-	var err error
 	if cfg.AllowPrivateUpstreams, err = proxy.AllowPrivate(getenv("ALLOW_PRIVATE_UPSTREAMS")); err != nil {
 		errs = append(errs, err)
 	}

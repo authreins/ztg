@@ -1,19 +1,43 @@
 import { headers } from "next/headers";
+import { notFound, redirect } from "next/navigation";
+import { cache } from "react";
 import { controlURL } from "@/lib/control-url";
-
-export type User = { id: string; email: string; role: "viewer" | "approver" | "admin" };
+import type { Role, User } from "@/lib/types";
 
 /** The signed-in user, or null. ztg-control decides this, for every request. */
-export async function sessionUser(): Promise<User | null> {
+export const sessionUser = cache(async (): Promise<User | null> => {
   const response = await get("/api/v1/auth/session");
   if (response.status === 401) return null;
   return (await read<{ user: User }>(response)).user;
+});
+
+/** The signed-in user. Everybody else goes to the sign-in page. */
+export async function requireUser(): Promise<User> {
+  return (await sessionUser()) ?? redirect("/signin");
 }
 
 /** Whether the first admin is still missing. */
 export async function needsSetup(): Promise<boolean> {
   return (await read<{ required: boolean }>(await get("/api/v1/auth/setup"))).required;
 }
+
+/** Reads from the API as the signed-in user. One page asks for the same path only once. */
+export const load = cache(async <T,>(path: string): Promise<T> => {
+  const response = await get(`/api/v1/${path}`);
+  if (response.status === 401) redirect("/signin");
+  if (response.status === 404) notFound();
+  return read<T>(response);
+}) as <T>(path: string) => Promise<T>;
+
+/** Checks a name from the address before it becomes part of a path. */
+export function slug(name: string): string {
+  return /^[a-z0-9-]{1,63}$/.test(name) ? name : notFound();
+}
+
+const ranks: Record<Role, number> = { viewer: 1, approver: 2, admin: 3 };
+
+/** Whether to show a control. ztg-control checks the role again. */
+export const can = (user: User, role: Role) => ranks[user.role] >= ranks[role];
 
 async function get(path: string) {
   const cookie = (await headers()).get("cookie") ?? "";

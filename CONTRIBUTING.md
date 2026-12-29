@@ -29,6 +29,13 @@ set -a; . deploy/oss/.env; set +a
 cd apps/web && npm ci && npm run dev
 ```
 
+Agents connect to `ztg-runtime`, which must not get the master key. Run it in a third terminal, with the same settings:
+
+```sh
+export $(go run ./cmd/ztg-ctl public-keys)
+env -u ZTG_MASTER_KEY go run ./cmd/ztg-runtime
+```
+
 If you lose the password, run `go run ./cmd/ztg-ctl reset-password you@example.com` with the same settings.
 
 With the same settings, `ztg-ctl` also makes agent tokens and tries out calls without the console:

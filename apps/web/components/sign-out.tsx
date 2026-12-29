@@ -1,22 +1,13 @@
 "use client";
 
-import { useRouter } from "next/navigation";
-import { useState } from "react";
 import { Button } from "@/components/button";
-import { post, type ApiError } from "@/lib/api";
+import { useSend } from "@/lib/use-send";
 
 export function SignOut() {
-  const router = useRouter();
-  const [error, setError] = useState<ApiError | null>(null);
+  const { run, busy, error } = useSend(); // the page then sees that the session is gone and redirects
   return (
     <>
-      <Button
-        onClick={async () => {
-          const failed = await post("auth/logout");
-          if (failed) setError(failed);
-          else router.refresh(); // the page then sees that the session is gone and redirects
-        }}
-      >
+      <Button className="min-h-10 rounded-full" disabled={busy} onClick={() => run("POST", "auth/logout")}>
         Sign out
       </Button>
       {error && (

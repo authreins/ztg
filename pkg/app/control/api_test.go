@@ -648,6 +648,7 @@ func TestTaintAPI(t *testing.T) {
 	c := newConsole(newGateway(t, newConfig(t), ext.Defaults().Control))
 	c.ready()
 	c.want("tainted", c.ok("GET", "agents/a", nil)["tainted"], false)
+	c.want("address", c.ok("GET", "agents/a", nil)["mcp_url"], "https://gateway.test/t/default/a/a/mcp")
 	for _, human := range []string{"", "ann"} { // an agent, and a shared bot that acts for Ann
 		if err := c.app.bus.Taint(t.Context(), c.id, c.agent, human); err != nil {
 			t.Fatal(err)

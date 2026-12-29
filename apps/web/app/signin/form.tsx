@@ -3,7 +3,9 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useState, type SubmitEvent } from "react";
 import { Button } from "@/components/button";
-import { post, type ApiError } from "@/lib/api";
+import { Field } from "@/components/field";
+import { Countdown } from "@/components/time";
+import { send, type ApiError } from "@/lib/api";
 
 // Which field an error is about. Errors about the whole form are not listed.
 const fieldOf: Record<string, string> = {
@@ -32,11 +34,12 @@ export function SignInForm({ first }: { first: boolean }) {
     const fields = Object.fromEntries([...new FormData(form)].map(([name, value]) => [name, String(value)]));
     setBusy(true);
     setError(null);
-    const failed = await post(first ? "auth/setup" : "auth/login", fields);
-    if (!failed) {
+    const result = await send("POST", first ? "auth/setup" : "auth/login", fields);
+    if (result.ok) {
       router.refresh(); // this page then sees the session and redirects
       return;
     }
+    const failed = result.error;
     setBusy(false);
     setError(failed);
     setWait(failed.retry_after_seconds ?? 0);
@@ -69,10 +72,10 @@ export function SignInForm({ first }: { first: boolean }) {
           )}
         </div>
         {first && (
-          <Field name="code" label="Setup code" hint="ztg-control prints it in its log when it starts. It stops working once there is an admin." invalid={invalid} autoComplete="off" autoCapitalize="characters" spellCheck={false} className="font-mono" />
+          <Field name="code" aria-invalid={invalid === "code"} label="Setup code" hint="ztg-control prints it in its log when it starts. It stops working once there is an admin." autoComplete="off" autoCapitalize="characters" spellCheck={false} className="font-mono" />
         )}
-        <Field name="email" label="Email" invalid={invalid} type="email" autoComplete="username" />
-        <Field name="password" label="Password" hint={first ? "At least 12 characters." : undefined} invalid={invalid} type="password" autoComplete={first ? "new-password" : "current-password"} />
+        <Field name="email" aria-invalid={invalid === "email"} label="Email" type="email" autoComplete="username" />
+        <Field name="password" aria-invalid={invalid === "password"} label="Password" hint={first ? "At least 12 characters." : undefined} type="password" autoComplete={first ? "new-password" : "current-password"} />
         <Button type="submit" look="primary" disabled={busy || locked}>
           {first ? "Create the admin account" : "Sign in"}
         </Button>
@@ -83,39 +86,5 @@ export function SignInForm({ first }: { first: boolean }) {
         </p>
       )}
     </>
-  );
-}
-
-function Field({ name, label, hint, invalid, className = "", ...props }: { name: string; label: string; hint?: string; invalid?: string } & React.ComponentProps<"input">) {
-  return (
-    <div className="flex flex-col gap-1.5">
-      <label htmlFor={name} className="text-sm font-medium">
-        {label}
-      </label>
-      <input
-        id={name}
-        name={name}
-        required
-        aria-invalid={invalid === name}
-        aria-describedby={hint ? `${name}-hint` : undefined}
-        className={`min-h-11.5 w-full rounded-[11px] border border-border bg-background px-3 text-base aria-invalid:border-destructive ${className}`}
-        {...props}
-      />
-      {hint && (
-        <p id={`${name}-hint`} className="text-[13px] text-muted-foreground">
-          {hint}
-        </p>
-      )}
-    </div>
-  );
-}
-
-function Countdown({ seconds }: { seconds: number }) {
-  const two = (n: number) => String(n).padStart(2, "0");
-  return (
-    // Hidden from screen readers, which would otherwise read it out every second.
-    <span aria-hidden="true" className="font-mono tabular-nums">
-      {two(Math.floor(seconds / 60))}:{two(seconds % 60)}
-    </span>
   );
 }

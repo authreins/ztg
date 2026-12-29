@@ -1,0 +1,148 @@
+"use client";
+
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useState, type SubmitEvent } from "react";
+import { Button } from "@/components/button";
+import { Choices, Field, Pick, Select } from "@/components/field";
+import { Card, Code, Note, Problem } from "@/components/ui";
+import { send, type ApiError } from "@/lib/api";
+import { presets, wrongPlace } from "@/lib/connectors";
+import type { Connector, Secret } from "@/lib/types";
+
+type Preset = keyof typeof presets | "other";
+
+/** Adds a connector, or changes the one that it gets. */
+export function ConnectorForm({ connector, taken, profiles, externalID }: { connector?: Connector; taken: string[]; profiles: string[]; externalID: string }) {
+  const router = useRouter();
+  const [preset, setPreset] = useState<Preset>(connector ? "other" : !taken.includes("stripe") ? "stripe" : !taken.includes("stripe-api") ? "stripe-api" : "other");
+  const [provider, setProvider] = useState<Secret["provider"]>(connector?.secret.provider ?? "aws_secrets_manager");
+  const [secret, setSecret] = useState(connector?.secret.name ?? "");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<ApiError | null>(null);
+  const [created, setCreated] = useState("");
+
+  async function submit(event: SubmitEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const text = (name: string) => String(form.get(name) ?? "").trim();
+    const wrong = wrongPlace(provider, secret.trim());
+    if (wrong) {
+      setSecret("");
+      setError({ code: "PASTED_KEY", message: wrong });
+      document.getElementById("secret")?.focus();
+      return;
+    }
+    const known = preset === "other" ? null : presets[preset];
+    const slug = connector?.slug ?? (preset === "other" ? text("slug") : preset);
+    const fields = {
+      base_url: known?.base_url ?? text("base_url"),
+      profile: known?.profile ?? text("profile"),
+      secret: { provider, name: secret.trim(), role_arn: provider === "aws_secrets_manager" ? text("role_arn") : "" },
+    };
+    setBusy(true);
+    setError(null);
+    const saved = connector ? await send("PUT", `connectors/${slug}`, fields) : await send("POST", "connectors", { slug, kind: known?.kind ?? "mcp", ...fields });
+    if (!saved.ok) {
+      setError(saved.error);
+      setBusy(false);
+      return;
+    }
+    const read = await send("POST", `connectors/${slug}/refresh`, {});
+    setBusy(false);
+    if (!read.ok) {
+      setError(read.error);
+      if (!connector) setCreated(slug);
+      router.refresh();
+      return;
+    }
+    if (connector) router.refresh();
+    else router.push(`/connectors/${slug}`);
+  }
+
+  if (created) {
+    return (
+      <Card title="The connector is saved, but it does not work yet" className="max-w-[720px]">
+        <Problem error={error} />
+        <p className="text-muted-foreground">Open it to correct the address or the place of the key, then read the tools again.</p>
+        <Link href={`/connectors/${created}`} className="font-medium underline underline-offset-3">
+          Open {created}
+        </Link>
+      </Card>
+    );
+  }
+  return (
+    // post, so that a form sent before the script has loaded keeps a pasted key out of the address.
+    <form method="post" onSubmit={submit} className="flex max-w-[720px] flex-col gap-7">
+      {!connector && (
+        <Choices legend="What do you want to connect?">
+          <Pick name="preset" label="Stripe, for Claude Code" hint={`Stripe’s MCP server at mcp.stripe.com${taken.includes("stripe") ? ". Already added" : ""}`} checked={preset === "stripe"} disabled={taken.includes("stripe")} onChange={() => setPreset("stripe")} />
+          <Pick name="preset" label="Stripe’s REST API, for scripts" hint={`api.stripe.com${taken.includes("stripe-api") ? ". Already added" : ""}`} checked={preset === "stripe-api"} disabled={taken.includes("stripe-api")} onChange={() => setPreset("stripe-api")} />
+          <Pick name="preset" label="Another MCP server" hint="You also write its rules yourself" checked={preset === "other"} onChange={() => setPreset("other")} />
+        </Choices>
+      )}
+      {preset === "other" && (
+        <>
+          {!connector && <Field name="slug" label="Short name" hint="Lowercase letters, digits and dashes. Rules use this name, and it can’t change later." pattern="[a-z0-9]([a-z0-9\-]*[a-z0-9])?" maxLength={63} autoComplete="off" autoCapitalize="none" />}
+          <Field name="base_url" label="Address" type="url" defaultValue={connector?.base_url} placeholder="https://mcp.example.com" autoComplete="off" />
+          <Select name="profile" label="Connector Profile" hint="Says which tools read, which write, and where the amount is. Without one, every tool counts as a write with an unknown amount." defaultValue={connector?.profile ?? ""}>
+            <option value="">None</option>
+            {profiles.map((p) => (
+              <option key={p}>{p}</option>
+            ))}
+          </Select>
+        </>
+      )}
+      <Choices legend="Where is the key?">
+        <Pick name="provider" label="AWS Secrets Manager" hint="ZTG reads it for each call and forgets it afterwards" checked={provider === "aws_secrets_manager"} onChange={() => setProvider("aws_secrets_manager")} />
+        <Pick name="provider" label="A variable on this server" hint="For trying ZTG out on your own computer" checked={provider === "local_env"} onChange={() => setProvider("local_env")} />
+      </Choices>
+      <Field
+        name="secret"
+        label={provider === "local_env" ? "Name of the variable" : "ARN of the secret"}
+        hint={provider === "local_env" ? "Only its name, for example ZTG_SECRET_STRIPE. Never enter the key itself." : "Its value must be the key as plain text, not JSON. Never enter the key itself here."}
+        placeholder={provider === "local_env" ? "ZTG_SECRET_STRIPE" : "arn:aws:secretsmanager:us-east-1:123456789012:secret:stripe-AbCdEf"}
+        aria-invalid={error?.code === "PASTED_KEY"}
+        value={secret}
+        onChange={(event) => setSecret(event.target.value)}
+        autoComplete="off"
+        spellCheck={false}
+        className="font-mono"
+      />
+      {provider === "aws_secrets_manager" && (
+        <>
+          <Field name="role_arn" label="ARN of the role that may read it" placeholder="arn:aws:iam::123456789012:role/ztg-stripe" defaultValue={connector?.secret.role_arn} autoComplete="off" spellCheck={false} className="font-mono" />
+          <details className="rounded-[14px] border border-border px-4 py-3">
+            <summary className="cursor-pointer font-medium">How to set up the role in AWS</summary>
+            <div className="mt-3 flex flex-col gap-3 text-muted-foreground">
+              <p>Create a role with this trust policy. The external ID belongs to your gateway, and makes AWS refuse everybody else.</p>
+              <Code>{trustPolicy(externalID)}</Code>
+              <p>Then give the role this permission, for this one secret:</p>
+              <Code>{permission(secret)}</Code>
+            </div>
+          </details>
+        </>
+      )}
+      <Problem error={error} />
+      {!connector && <Note>ZTG then asks the server for its tools. They stay hidden from agents until you approve them.</Note>}
+      <div>
+        <Button type="submit" look="primary" disabled={busy}>
+          {busy ? "Reading the tools…" : connector ? "Save and read the tools" : "Add connector"}
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+const trustPolicy = (externalID: string) =>
+  JSON.stringify(
+    {
+      Version: "2012-10-17",
+      Statement: [{ Effect: "Allow", Principal: { AWS: "ARN of the IAM role or user that ZTG runs as" }, Action: "sts:AssumeRole", Condition: { StringEquals: { "sts:ExternalId": externalID } } }],
+    },
+    null,
+    2,
+  );
+
+const permission = (secret: string) =>
+  JSON.stringify({ Version: "2012-10-17", Statement: [{ Effect: "Allow", Action: "secretsmanager:GetSecretValue", Resource: secret.startsWith("arn:aws") ? secret : "ARN of the secret" }] }, null, 2);

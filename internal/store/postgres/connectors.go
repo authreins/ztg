@@ -166,6 +166,15 @@ func (s *Store) ExternalID(ctx context.Context) (external string, err error) {
 	return external, err
 }
 
+// TenantSlug is the tenant's part of the addresses that agents use.
+func (s *Store) TenantSlug(ctx context.Context) (slug string, err error) {
+	err = s.InTenant(ctx, func(id contracts.TenantID, q *sqlcgen.Queries) error {
+		slug, err = q.GetTenantSlug(ctx, id)
+		return err
+	})
+	return slug, err
+}
+
 // Profile is a Connector Profile that the tenant has written itself.
 type Profile struct {
 	Name      string

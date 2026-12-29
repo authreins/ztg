@@ -28,11 +28,17 @@ func (a *App) agentAnswer(r *request, slug string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	tenant, err := a.store.TenantSlug(r.Context())
+	if err != nil {
+		return nil, err
+	}
 	answer := struct {
 		postgres.Agent
+		// MCPURL is the address for the agent's MCP client.
+		MCPURL string `json:"mcp_url"`
 		// Tainted is null if Redis does not know.
 		Tainted *bool `json:"tainted"`
-	}{Agent: agent}
+	}{Agent: agent, MCPURL: a.cfg.GatewayURL + "/t/" + tenant + "/a/" + agent.Slug + "/mcp"}
 	ctx, cancel := r.status()
 	defer cancel()
 	if tainted, err := a.bus.AnyTaint(ctx, r.tenant, agent.ID); err == nil {

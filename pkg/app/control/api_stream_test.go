@@ -54,7 +54,7 @@ func (c *console) watchStream(url, stream, user, query, lastID string) *liveView
 		c.Fatal(err)
 	}
 	c.Cleanup(func() { _ = res.Body.Close() })
-	if res.StatusCode != 200 || res.Header.Get("Content-Type") != "text/event-stream" || res.Header.Get("Cache-Control") != "no-store" || res.Header.Get("X-Accel-Buffering") != "no" {
+	if res.StatusCode != 200 || res.Header.Get("Content-Type") != "text/event-stream" || res.Header.Get("Cache-Control") != "no-store, no-transform" || res.Header.Get("X-Accel-Buffering") != "no" {
 		c.Fatalf("stream = %d %v", res.StatusCode, res.Header)
 	}
 	v := &liveView{c.T, make(chan string, 10_000)}
