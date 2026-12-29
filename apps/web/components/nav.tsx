@@ -71,18 +71,18 @@ export function Nav({ waiting }: { waiting: string[] }) {
     >
       {groups.map(({ title, screens }) => (
         <div key={title} className="contents lg:flex lg:flex-col lg:gap-0.5">
-          <p className="hidden px-3 pb-1.5 font-mono text-[11.5px] tracking-[0.08em] text-faint uppercase lg:block">{title}</p>
+          <p className="hidden px-2.5 pb-1.5 font-mono text-[11px] font-medium tracking-[0.09em] text-faint uppercase lg:block">{title}</p>
           {screens.map(({ href, label, icon }) => (
             <Link
               key={href}
               href={href}
               aria-current={path === href ? "page" : path.startsWith(`${href}/`) ? "true" : undefined}
-              className="group relative flex min-h-14.5 flex-col items-center justify-center gap-1 text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:-outline-offset-2 aria-[current]:text-primary lg:min-h-10 lg:flex-row lg:justify-start lg:gap-3 lg:rounded-xl lg:px-3 lg:text-[15px] lg:hover:bg-canvas lg:aria-[current]:bg-ring-soft"
+              className="group relative flex min-h-14 flex-col items-center justify-center gap-1 text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:-outline-offset-2 aria-[current]:text-primary lg:min-h-9.5 lg:flex-row lg:justify-start lg:gap-2.5 lg:rounded-xl lg:px-2.5 lg:text-[14px] lg:hover:bg-canvas lg:aria-[current]:bg-ring-soft lg:aria-[current]:font-semibold"
             >
-              <Icon name={icon} className="size-5.5 group-aria-[current]:text-primary lg:size-5" />
+              <Icon name={icon} className="size-5 group-aria-[current]:text-primary lg:size-4.5" />
               {label}
               {href === "/approvals" && count > 0 && (
-                <span className="absolute top-1.5 left-1/2 ml-2 min-w-5 rounded-full bg-primary px-1.5 py-0.5 text-center text-[11px] leading-none font-semibold text-white tabular-nums lg:static lg:ml-auto lg:py-1 lg:text-xs lg:leading-none">
+                <span className="absolute top-1.5 left-1/2 ml-2 min-w-5 rounded-full bg-primary px-1.5 py-0.5 text-center text-[11px] leading-none font-semibold text-white tabular-nums lg:static lg:ml-auto lg:py-1 lg:text-[11.5px] lg:leading-none">
                   {count}
                   <span className="sr-only"> waiting</span>
                 </span>

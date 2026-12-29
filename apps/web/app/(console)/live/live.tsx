@@ -209,7 +209,7 @@ function Trace({ call }: { call: LiveCall }) {
   return (
     <section id="call" aria-label="The call" className="flex scroll-mt-4 min-w-0 flex-col gap-6 rounded-[20px] border border-border bg-card p-5 shadow-card sm:p-6 lg:sticky lg:top-6">
       <div>
-        <h2 className="text-[30px] leading-tight font-semibold tracking-[-0.035em] break-words tabular-nums">{liveTitle(call)}</h2>
+        <h2 className="text-[24px] leading-tight font-semibold tracking-[-0.03em] break-words tabular-nums">{liveTitle(call)}</h2>
         <div className="mt-3">
           <Way from={row.agent} to={row.event.connector || row.event.tool} />
         </div>

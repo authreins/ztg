@@ -5,7 +5,7 @@ const looks = {
   plain: "border-border bg-card shadow-xs hover:border-faint/50 hover:bg-canvas/60",
   danger: "border-border bg-card text-destructive shadow-xs hover:border-destructive/40 hover:bg-destructive-soft",
 };
-const shape = "inline-flex min-h-10.5 items-center justify-center gap-2 rounded-xl border px-4 text-[14.5px] font-medium whitespace-nowrap transition-colors disabled:pointer-events-none disabled:opacity-45 pointer-coarse:min-h-11";
+const shape = "inline-flex min-h-9.5 items-center justify-center gap-2 rounded-xl border px-3.5 text-[14px] font-medium whitespace-nowrap transition-colors disabled:pointer-events-none disabled:opacity-45 pointer-coarse:min-h-11";
 
 type Look = { look?: keyof typeof looks };
 

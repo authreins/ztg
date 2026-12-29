@@ -17,9 +17,9 @@ export default async function ConsoleLayout({ children }: { children: React.Reac
   ]);
   const stopped = kill_switches.find((k) => k.scope === "tenant");
   return (
-    <div className="glow min-h-dvh lg:grid lg:grid-cols-[248px_minmax(0,1fr)]">
-      <header className="flex items-center gap-2 px-4 py-2.5 lg:sticky lg:top-0 lg:h-dvh lg:flex-col lg:items-stretch border-b border-border bg-card lg:gap-0 lg:border-r lg:border-b-0 lg:px-3.5 lg:py-6">
-        <Link href="/live" className="mr-auto rounded-lg px-1 lg:mr-0 lg:mb-8 lg:px-2.5">
+    <div className="glow min-h-dvh lg:grid lg:grid-cols-[240px_minmax(0,1fr)]">
+      <header className="flex items-center gap-2 border-b border-border bg-card/95 px-4 py-2.5 backdrop-blur-md lg:sticky lg:top-0 lg:h-dvh lg:flex-col lg:items-stretch lg:gap-0 lg:border-r lg:border-b-0 lg:bg-card lg:px-3.5 lg:py-5 lg:backdrop-blur-none">
+        <Link href="/live" className="mr-auto rounded-lg px-1 lg:mr-0 lg:mb-7 lg:px-2.5">
           <Logo />
         </Link>
         <Nav waiting={[...approvals, ...calls].map((c) => c.id)} />
@@ -51,7 +51,7 @@ export default async function ConsoleLayout({ children }: { children: React.Reac
             {can(user, "admin") && <Start />}
           </div>
         )}
-        <main className="mx-auto flex max-w-[1180px] flex-col gap-6 px-4 pt-7 sm:px-8 lg:pt-9">{children}</main>
+        <main className="mx-auto flex max-w-[1160px] flex-col gap-6 px-4 pt-6 sm:px-8 lg:pt-8">{children}</main>
       </div>
     </div>
   );

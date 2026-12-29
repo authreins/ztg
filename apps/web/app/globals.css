@@ -11,14 +11,14 @@
   --color-muted-foreground: #55575f;
   --color-faint: #6c6e77;
   --color-border: #e7e7ec;
-  --color-ring: #5548e0;
-  --color-ring-soft: #f1f0fd;
+  --color-ring: #8826D9;
+  --color-ring-soft: #f5ecfd;
   --color-white: #fff;
   --color-canvas: #f7f7f9;
-  --color-primary: #5548e0;
-  --color-primary-strong: #463ac9;
+  --color-primary: #8826D9;
+  --color-primary-strong: #721DB9;
   --color-primary-foreground: #fff;
-  --color-deep: #2a2b30;
+  --color-deep: #16161d;
   --color-deep-foreground: #f4f4f5;
   --color-ok: #047857;
   --color-ok-soft: #e8f6f0;
@@ -31,9 +31,9 @@
   --color-wait-mark: #d98a00;
   --color-no-mark: #d02a52;
   --shadow-xs: 0 1px 2px rgb(18 19 23 / 0.05);
-  --shadow-button: 0 1px 2px rgb(60 48 180 / 0.3), 0 8px 18px -10px rgb(85 72 224 / 0.6);
+  --shadow-button: 0 1px 2px rgb(114 29 185 / 0.3), 0 8px 18px -10px rgb(136 38 217 / 0.55);
   --shadow-sheet: 0 0 0 1px rgb(18 19 23 / 0.06), 0 1px 3px rgb(18 19 23 / 0.07);
-  --shadow-card: 0 1px 2px rgb(18 19 23 / 0.04), 0 18px 44px -20px rgb(75 62 190 / 0.24);
+  --shadow-card: 0 1px 2px rgb(18 19 23 / 0.04), 0 18px 44px -20px rgb(136 38 217 / 0.2);
 }
 
 @theme inline {
@@ -49,15 +49,15 @@
     outline: 2px solid var(--color-ring);
     outline-offset: 2px;
   }
-  /* A breath of colour at the top of a white ground. */
+  /* A subtle breath of brand colour at the top of a clean white ground. */
   .glow {
     background:
-      radial-gradient(56rem 26rem at 88% -8rem, rgb(85 72 224 / 0.1), transparent 70%),
-      radial-gradient(48rem 22rem at 18% -10rem, rgb(56 160 240 / 0.08), transparent 70%),
+      radial-gradient(56rem 26rem at 88% -8rem, rgb(136 38 217 / 0.09), transparent 70%),
+      radial-gradient(48rem 22rem at 18% -10rem, rgb(168 85 247 / 0.06), transparent 70%),
       #fcfcfd;
   }
   .glow-middle {
-    background: radial-gradient(26rem 15rem at 50% 0, rgb(85 72 224 / 0.1), transparent 72%), #fff;
+    background: radial-gradient(26rem 15rem at 50% 0, rgb(136 38 217 / 0.09), transparent 72%), #fff;
   }
   /* The browser's own arrow sticks to the edge, whatever the padding. */
   select {
@@ -68,5 +68,41 @@
   }
   button:not(:disabled) {
     cursor: pointer;
+  }
+}
+
+@keyframes flow-beam {
+  0% {
+    stroke-dashoffset: 120;
+    opacity: 0;
+  }
+  20% {
+    opacity: 1;
+  }
+  85% {
+    opacity: 1;
+  }
+  100% {
+    stroke-dashoffset: -120;
+    opacity: 0;
+  }
+}
+
+.animate-beam {
+  stroke-dasharray: 28 200;
+  animation: flow-beam 1.2s ease-in-out forwards;
+}
+
+.animate-beam-out {
+  stroke-dasharray: 28 200;
+  animation: flow-beam 1.2s 0.75s ease-out forwards;
+  opacity: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-beam,
+  .animate-beam-out {
+    animation: none;
+    opacity: 0;
   }
 }

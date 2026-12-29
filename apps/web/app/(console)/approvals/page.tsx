@@ -68,7 +68,7 @@ function CallHead({ call }: { call: Call }) {
   return (
     <div>
       <Way from={call.agent} to={call.connector} />
-      <h2 className="mt-4 text-[34px] leading-[1.1] font-semibold tracking-[-0.04em] break-words tabular-nums sm:text-[44px]">{callTitle(call)}</h2>
+      <h2 className="mt-4 text-[28px] leading-[1.12] font-semibold tracking-[-0.035em] break-words tabular-nums sm:text-[36px]">{callTitle(call)}</h2>
       {call.human && <p className="mt-1.5 break-words text-muted-foreground">Asked for {call.human}</p>}
     </div>
   );

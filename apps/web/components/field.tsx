@@ -1,12 +1,12 @@
 const box =
-  "w-full rounded-xl border border-border bg-card px-3.5 text-base transition-shadow placeholder:text-faint/80 hover:border-faint/50 focus-visible:border-ring focus-visible:outline-4 focus-visible:outline-offset-0 focus-visible:outline-ring/15 aria-invalid:border-destructive disabled:opacity-60";
+  "w-full rounded-xl border border-border bg-card px-3.5 text-[14.5px] max-sm:text-base transition-shadow placeholder:text-faint/80 hover:border-faint/50 focus-visible:border-ring focus-visible:outline-4 focus-visible:outline-offset-0 focus-visible:outline-ring/15 aria-invalid:border-destructive disabled:opacity-60";
 
 type Labels = { name: string; label: string; hint?: React.ReactNode };
 
 export function Field({ name, label, hint, className = "", ...props }: Labels & React.ComponentProps<"input">) {
   return (
     <Labelled name={name} label={label} hint={hint}>
-      <input id={name} name={name} required aria-describedby={hint ? `${name}-hint` : undefined} className={`min-h-11.5 ${box} ${className}`} {...props} />
+      <input id={name} name={name} required aria-describedby={hint ? `${name}-hint` : undefined} className={`min-h-10.5 ${box} ${className}`} {...props} />
     </Labelled>
   );
 }
@@ -14,7 +14,7 @@ export function Field({ name, label, hint, className = "", ...props }: Labels & 
 export function Select({ name, label, hint, className = "", ...props }: Labels & React.ComponentProps<"select">) {
   return (
     <Labelled name={name} label={label} hint={hint}>
-      <select id={name} name={name} aria-describedby={hint ? `${name}-hint` : undefined} className={`min-h-11.5 pr-10 ${box} ${className}`} {...props} />
+      <select id={name} name={name} aria-describedby={hint ? `${name}-hint` : undefined} className={`min-h-10.5 pr-10 ${box} ${className}`} {...props} />
     </Labelled>
   );
 }

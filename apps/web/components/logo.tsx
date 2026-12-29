@@ -9,9 +9,11 @@ export function Mark({ className }: { className?: string }) {
 
 export function Logo() {
   return (
-    <span className="flex items-center gap-2 text-xl font-semibold tracking-tight">
-      <Mark className="size-6 text-primary" />
-      AuthReins
+    <span className="flex items-center gap-2 text-[19px] font-semibold tracking-tight text-foreground">
+      <Mark className="size-5.5 text-primary" />
+      <span>
+        AuthReins<span className="ml-1 font-mono text-[12.5px] font-medium text-muted-foreground">ZTG</span>
+      </span>
     </span>
   );
 }

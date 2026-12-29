@@ -21,10 +21,10 @@ export function PageHead({ title, children, action, back, icon, status }: { titl
           {icon}
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-              <h1 className="text-[30px] leading-tight font-semibold tracking-[-0.03em] break-words">{title}</h1>
+              <h1 className="text-[clamp(24px,2.4vw,28px)] leading-[1.15] font-semibold tracking-[-0.03em] break-words">{title}</h1>
               {status}
             </div>
-            {children && <p className="mt-1 max-w-[640px] text-[15.5px] break-words text-muted-foreground">{children}</p>}
+            {children && <p className="mt-1 max-w-[640px] text-[14.5px] leading-relaxed break-words text-muted-foreground">{children}</p>}
           </div>
         </div>
       </div>
@@ -37,7 +37,7 @@ export function PageHead({ title, children, action, back, icon, status }: { titl
 export function Window({ title, children, className = "" }: { title: React.ReactNode; children: React.ReactNode; className?: string }) {
   return (
     <div className={`min-w-0 overflow-clip rounded-2xl border border-border bg-card ${className}`}>
-      <div className="-m-px flex items-center gap-3 bg-deep px-4 py-2.5 font-mono text-[13px] text-deep-foreground">
+      <div className="-m-px flex items-center gap-3 bg-deep px-4 py-2.5 font-mono text-[12.5px] text-deep-foreground">
         <span aria-hidden="true" className="flex gap-1.5">
           <span className="size-2 rounded-full bg-white/70" />
           <span className="size-2 rounded-full bg-white/45" />
@@ -56,8 +56,8 @@ export function Card({ title, hint, children, action, className = "" }: { title?
       {title && (
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0">
-            <h2 className="text-lg leading-snug font-semibold tracking-[-0.015em]">{title}</h2>
-            {hint && <p className="mt-0.5 max-w-[620px] text-[14.5px] text-muted-foreground">{hint}</p>}
+            <h2 className="text-[16.5px] leading-snug font-semibold tracking-[-0.018em]">{title}</h2>
+            {hint && <p className="mt-0.5 max-w-[620px] text-[14px] leading-relaxed text-muted-foreground">{hint}</p>}
           </div>
           {action}
         </div>
@@ -95,7 +95,7 @@ const pills: Record<Tone, string> = {
 
 export function Pill({ tone = "plain", children }: { tone?: Tone; children: React.ReactNode }) {
   return (
-    <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[13px] leading-none font-medium whitespace-nowrap ${pills[tone]}`}>
+    <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[12.5px] leading-none font-medium whitespace-nowrap ${pills[tone]}`}>
       <span className="size-1.5 rounded-full bg-current" />
       {children}
     </span>
@@ -189,7 +189,7 @@ export function Tabs({ label, items }: { label: string; items: { href: string; l
           key={item.href}
           href={item.href}
           aria-current={item.current ? "page" : undefined}
-          className="-mb-px flex min-h-11 shrink-0 items-center gap-2 border-b-2 border-transparent text-[15px] font-medium text-muted-foreground hover:text-foreground focus-visible:-outline-offset-2 aria-[current]:border-primary aria-[current]:text-foreground"
+          className="-mb-px flex min-h-10.5 shrink-0 items-center gap-2 border-b-2 border-transparent text-[14.5px] font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:-outline-offset-2 aria-[current]:border-primary aria-[current]:text-foreground"
         >
           {item.label}
           {item.count !== undefined && item.count > 0 && <span className="rounded-full bg-wait-soft px-2 py-0.5 text-xs font-semibold text-wait">{item.count}</span>}
