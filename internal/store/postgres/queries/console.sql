@@ -114,3 +114,46 @@ WHERE l.tenant_id = sqlc.arg(tenant_id) AND (sqlc.arg(before)::bigint = 0 OR l.s
 AND l.seq > sqlc.arg(after)::bigint
 AND (sqlc.arg(agent)::text = '' OR a.slug = sqlc.arg(agent)::text) AND (sqlc.arg(decision)::text = '' OR e.doc ->> 'decision' = sqlc.arg(decision)::text)
 ORDER BY l.seq DESC LIMIT sqlc.arg(max_rows);
+
+-- An empty slug means all of them. The external ID is the tenant's own, for its AWS roles.
+-- name: ListConnectors :many
+SELECT c.slug, c.kind, c.base_url, c.profile, c.secret_provider, c.secret_ref, c.aws_role_arn, c.lockfile_json, c.created_at, c.updated_at
+FROM connectors c WHERE c.tenant_id = sqlc.arg(tenant_id) AND (c.slug = sqlc.arg(slug)::text OR sqlc.arg(slug)::text = '') ORDER BY c.slug;
+
+-- name: GetExternalID :one
+SELECT aws_external_id::text FROM tenants WHERE id = $1;
+
+-- name: InsertConnector :exec
+INSERT INTO connectors (tenant_id, id, slug, kind, base_url, profile, secret_provider, secret_ref, aws_role_arn)
+VALUES ($1, gen_random_uuid(), $2, $3, $4, $5, $6, $7, $8);
+
+-- Another address can be another server, so its tools need new approvals.
+-- name: UpdateConnector :execrows
+UPDATE connectors SET lockfile_json = CASE WHEN base_url = sqlc.arg(base_url) THEN lockfile_json ELSE '{}' END,
+    base_url = sqlc.arg(base_url), profile = sqlc.narg(profile), secret_provider = sqlc.arg(secret_provider),
+    secret_ref = sqlc.narg(secret_ref), aws_role_arn = sqlc.narg(aws_role_arn), updated_at = now()
+WHERE tenant_id = sqlc.arg(tenant_id) AND slug = sqlc.arg(slug);
+
+-- name: DeleteConnector :execrows
+DELETE FROM connectors WHERE tenant_id = $1 AND slug = $2;
+
+-- name: LockConnector :one
+SELECT base_url, lockfile_json FROM connectors WHERE tenant_id = $1 AND slug = $2 FOR UPDATE;
+
+-- name: SetLockfile :exec
+UPDATE connectors SET lockfile_json = $3, updated_at = now() WHERE tenant_id = $1 AND slug = $2;
+
+-- An empty name means all of them.
+-- name: ListProfiles :many
+SELECT p.name, p.source_yaml, p.updated_at FROM connector_profiles p
+WHERE p.tenant_id = sqlc.arg(tenant_id) AND (p.name = sqlc.arg(name)::text OR sqlc.arg(name)::text = '') ORDER BY p.name;
+
+-- name: SaveProfile :exec
+INSERT INTO connector_profiles (tenant_id, name, source_yaml) VALUES ($1, $2, $3)
+ON CONFLICT (tenant_id, name) DO UPDATE SET source_yaml = EXCLUDED.source_yaml, updated_at = now();
+
+-- name: ProfileInUse :one
+SELECT EXISTS (SELECT 1 FROM connectors WHERE tenant_id = sqlc.arg(tenant_id) AND profile = sqlc.arg(name)::text);
+
+-- name: DeleteProfile :execrows
+DELETE FROM connector_profiles WHERE tenant_id = $1 AND name = $2;

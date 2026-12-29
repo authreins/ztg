@@ -49,6 +49,7 @@ func profileWith(t *testing.T, op string) Operation {
 
 func TestAmount(t *testing.T) {
 	const minor, product = "amount: {minor_units: amount}", "amount: {product: [qty, price], only_if: {side: buy}}"
+	const whole, nested = "amount: {product: [total]}", "amount: {minor_units: payment.amount.value, only_if: {payment.kind: card}}"
 	tests := []struct {
 		name, op, args, want string // want is "missing" or cents
 	}{
@@ -72,10 +73,24 @@ func TestAmount(t *testing.T) {
 		{"product with an exponent", product, `{"side":"buy","qty":"1e999999999","price":"1"}`, "missing"},
 		{"product with a fraction", product, `{"side":"buy","qty":"1/3","price":"1"}`, "missing"},
 		{"product with a negative", product, `{"side":"buy","qty":"-2","price":"1"}`, "missing"},
-		{"product with a float", product, `{"side":"buy","qty":2.5,"price":"1"}`, "missing"},
+		{"product with a float", product, `{"side":"buy","qty":2.5,"price":"1"}`, "250"},
 		{"product overflows", product, `{"side":"buy","qty":"999999999999999","price":"999999999999999"}`, "missing"},
 		{"other side", product, `{"side":"sell","qty":"2","price":"1"}`, "missing"},
 		{"no side", product, `{"qty":"2","price":"1"}`, "missing"},
+		{"whole units", whole, `{"total":19.99}`, "1999"},
+		{"whole units that floats get wrong", whole, `{"total":1.1}`, "110"},
+		{"whole units of a cent's part", whole, `{"total":0.001}`, "1"},
+		{"whole units with an exponent", whole, `{"total":1.5e3}`, "150000"},
+		{"whole units, negative", whole, `{"total":-19.99}`, "missing"},
+		{"whole units, 15 digits", whole, `{"total":1234567890123.45}`, "123456789012345"},
+		{"whole units, 16 digits", whole, `{"total":12345678901234.56}`, "missing"},
+		{"whole units, tiny", whole, `{"total":1e-300}`, "missing"},
+		{"nested", nested, `{"payment":{"kind":"card","amount":{"value":500}}}`, "500"},
+		{"nested, other kind", nested, `{"payment":{"kind":"cash","amount":{"value":500}}}`, "missing"},
+		{"nested, spelled out", nested, `{"payment.amount.value":5,"payment":{"kind":"card"}}`, "missing"},
+		{"nested, no object", nested, `{"payment":"card"}`, "missing"},
+		{"nested, beside the object", nested, `{"payment":"card","kind":"card","amount":{"value":500}}`, "missing"},
+		{"nested, in a list", nested, `{"payment":{"kind":"card","amount":[{"value":500}]}}`, "missing"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -95,6 +110,12 @@ func TestAmount(t *testing.T) {
 }
 
 func TestTextAttributes(t *testing.T) {
+	if got := profileWith(t, `currency: {field: price.currency}`).Attributes(map[string]any{"price": "5", "currency": "EUR"}); got.Currency != "" {
+		t.Errorf("currency beside the object = %q", got.Currency)
+	}
+	if got := profileWith(t, `currency: {field: price.currency}`).Attributes(map[string]any{"price": map[string]any{"currency": "eur"}}); got.Currency != "EUR" {
+		t.Errorf("nested currency = %q", got.Currency)
+	}
 	op := profileWith(t, `currency: {field: cur}, symbol: {field: sym, pattern: 'A|BB'}, order_type: {value: limit}`)
 	for _, tt := range []struct{ args, currency, symbol string }{
 		{`{"cur":"usd","sym":"A"}`, "USD", "A"},
@@ -160,6 +181,10 @@ operations:
 		"no amount source":       {"{minor_units: n}", "{only_if: {a: b}}"},
 		"field and value":        {"{field: c}", "{field: c, value: USD}"},
 		"bad pattern":            {"{field: c}", "{field: c, pattern: '('}"},
+		"dot at the end":         {"{field: c}", "{field: c.}"},
+		"two dots":               {"{minor_units: n}", "{minor_units: a..n}"},
+		"dot in a product":       {"{minor_units: n}", "{product: [.a]}"},
+		"dot in a condition":     {"{minor_units: n}", "{minor_units: n, only_if: {a.: b}}"},
 	} {
 		if strings.Count(good, edit[0]) != 1 {
 			t.Fatalf("%s: edit must match once", name)

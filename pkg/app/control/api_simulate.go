@@ -21,6 +21,25 @@ type simulation struct {
 	RuleIDs    []string              `json:"rule_ids"`
 	// Limits are the quotas that the call would count against.
 	Limits []limit `json:"limits"`
+	Reads  reading `json:"reads"`
+}
+
+// reading is what the policy's Connector Profile makes of the call.
+type reading struct {
+	// Known says whether the profile describes the tool. If not, it counts as a write with an
+	// unknown amount.
+	Known         bool             `json:"known"`
+	ActionClass   string           `json:"action_class"`
+	Untrusted     bool             `json:"untrusted"`
+	Amount        *contracts.Cents `json:"amount_cents,omitempty"`
+	Currency      string           `json:"currency,omitempty"`
+	Symbol        string           `json:"symbol,omitempty"`
+	OrderType     string           `json:"order_type,omitempty"`
+	CountryPrefix string           `json:"country_prefix,omitempty"`
+}
+
+func newReading(p *policy.Profile, op policy.Operation, a policy.Attributes) reading {
+	return reading{p.Knows(op.Tool), a.ActionClass, op.Untrusted, a.AmountCents, a.Currency, a.Symbol, a.OrderType, a.CountryPrefix}
 }
 
 type limit struct {
@@ -77,31 +96,13 @@ func (a *App) simulate(r *request) (any, error) {
 		return nil, err
 	}
 
-	// shortcut: uses the built-in profile with the connector's name, revisit when connectors
-	// are saved with a profile of their own.
-	profile := a.library.Profiles[in.Connector]
-	op := profile.Operation(in.Tool)
-	attrs := op.Attributes(args)
-	call := policy.Call{Connector: in.Connector, Tool: in.Tool, Args: args, Attributes: attrs, Groups: in.Groups, Trigger: in.Trigger, Tainted: in.Tainted}
+	call := policy.Call{Connector: in.Connector, Tool: in.Tool, Args: args, Groups: in.Groups, Trigger: in.Trigger, Tainted: in.Tainted}
 	answer := struct {
-		// Known says whether a Connector Profile describes the tool. If not, it counts as a
-		// write with an unknown amount.
-		Known         bool             `json:"known"`
-		ActionClass   string           `json:"action_class"`
-		Untrusted     bool             `json:"untrusted"`
-		Amount        *contracts.Cents `json:"amount_cents,omitempty"`
-		Currency      string           `json:"currency,omitempty"`
-		Symbol        string           `json:"symbol,omitempty"`
-		OrderType     string           `json:"order_type,omitempty"`
-		CountryPrefix string           `json:"country_prefix,omitempty"`
 		// Published and Draft are null if there is no such policy, or if it cannot be read.
 		Published *simulation `json:"published"`
 		Draft     *simulation `json:"draft"`
 		Problem   string      `json:"problem,omitempty"`
-	}{
-		Known: profile.Knows(in.Tool), ActionClass: attrs.ActionClass, Untrusted: op.Untrusted, Amount: attrs.AmountCents, Currency: attrs.Currency,
-		Symbol: attrs.Symbol, OrderType: attrs.OrderType, CountryPrefix: attrs.CountryPrefix, Problem: p.problem,
-	}
+	}{Problem: p.problem}
 	if p.published != nil {
 		answer.Published = simulateWith(p.published, agent.ID, call)
 	}
@@ -112,8 +113,15 @@ func (a *App) simulate(r *request) (any, error) {
 }
 
 func simulateWith(c *policy.Compiled, agent contracts.AgentID, call policy.Call) *simulation {
+	connector := c.Connector(call.Connector)
+	var profile *policy.Profile
+	if connector != nil {
+		profile = connector.Profile
+	}
+	op := profile.Operation(call.Tool)
+	call.Attributes = op.Attributes(call.Args)
 	d := c.Evaluate(agent, call)
-	s := &simulation{Decision: d.Effect, Mode: d.Mode, DenyStatus: d.Status, Retryable: d.Retryable, Violations: d.Violations, RuleIDs: d.RuleIDs, Limits: []limit{}}
+	s := &simulation{Reads: newReading(profile, op, call.Attributes), Decision: d.Effect, Mode: d.Mode, DenyStatus: d.Status, Retryable: d.Retryable, Violations: d.Violations, RuleIDs: d.RuleIDs, Limits: []limit{}}
 	var tooBig []string
 	for _, q := range d.Quotas {
 		s.Limits = append(s.Limits, limit{q.ID, q.Scope, q.WindowSeconds, q.MaxCalls, q.MaxCents, q.Currency})
@@ -121,6 +129,12 @@ func simulateWith(c *policy.Compiled, agent contracts.AgentID, call policy.Call)
 			tooBig = append(tooBig, q.ID)
 			s.Violations = append(s.Violations, contracts.Violation{RuleID: q.ID, Message: "this limit has no room for the call, even when nothing else has used it"})
 		}
+	}
+	if connector.ApprovedSHA256(call.Tool) == "" {
+		// The lockfile is no part of the agent's rules, so shadow mode does not turn it off.
+		s.Decision, s.Mode, s.DenyStatus, s.Retryable = contracts.EffectDeny, contracts.ModeEnforce, contracts.StatusPolicyDenied, false
+		s.Violations = append(s.Violations, contracts.Violation{Message: "the tool is not approved for this connector"})
+		return s
 	}
 	if len(tooBig) > 0 {
 		s.Decision, s.DenyStatus, s.RuleIDs = contracts.EffectDeny, contracts.StatusQuotaExceeded, tooBig

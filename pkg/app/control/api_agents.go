@@ -280,5 +280,6 @@ func (a *App) setSwitch(r *request) (any, error) {
 	default:
 		return nil, invalid("scope must be tenant, or agent with the agent's slug.")
 	}
+	a.secrets.Evict(r.tenant)
 	return nil, a.store.SetKillSwitch(r.Context(), k, r.user.ID, in.Reason)
 }

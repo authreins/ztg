@@ -268,16 +268,16 @@ func (s *Store) SetGuardrails(ctx context.Context, yaml string) error {
 }
 
 // Draft returns everything that the next policy version would hold.
-func (s *Store) Draft(ctx context.Context) (src policy.Source, err error) {
+func (s *Store) Draft(ctx context.Context, builtin map[string][]byte) (src policy.Source, err error) {
 	err = s.InTenant(ctx, func(id contracts.TenantID, q *sqlcgen.Queries) error {
-		src, err = ReadDraft(ctx, id, q)
+		src, err = ReadDraft(ctx, id, q, builtin)
 		return err
 	})
 	return src, err
 }
 
 // ReadDraft is Draft for use inside PublishPolicy. It leaves out the version and the lease.
-func ReadDraft(ctx context.Context, id contracts.TenantID, q *sqlcgen.Queries) (policy.Source, error) {
+func ReadDraft(ctx context.Context, id contracts.TenantID, q *sqlcgen.Queries, builtin map[string][]byte) (policy.Source, error) {
 	src := policy.Source{TenantID: id}
 	yaml, err := q.GetGuardrails(ctx, id)
 	if err != nil {
@@ -320,7 +320,8 @@ func ReadDraft(ctx context.Context, id contracts.TenantID, q *sqlcgen.Queries) (
 		}
 		src.Agents = append(src.Agents, as)
 	}
-	return src, nil
+	src.Connectors, err = draftConnectors(ctx, id, q, builtin)
+	return src, err
 }
 
 // PolicyVersion describes one published policy.

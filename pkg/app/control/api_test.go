@@ -155,20 +155,20 @@ func (c *console) want(what string, got, want any) {
 func TestEveryRouteChecksTheRole(t *testing.T) {
 	c := newConsole(idleGateway(t))
 	close(c.api.stopping) // or the live stream would not end
-	reading := "POST /api/v1/policy/simulate"
+	reading := map[string]bool{"POST /api/v1/policy/simulate": true, "POST /api/v1/connectors/{connector}/draft": true}
 	approving := map[string]bool{
 		"POST /api/v1/agents/{agent}/tokens/{token}/revoke": true, "POST /api/v1/kill-switches": true,
 		"POST /api/v1/approvals/{approval}/decide": true, "POST /api/v1/calls-in-doubt/{reservation}/reconcile": true,
 	}
 	for _, e := range c.api.endpoints(ext.ControlHooks{}) {
 		method, path, _ := strings.Cut(e.pattern, " ")
-		path = strings.TrimPrefix(strings.NewReplacer("{agent}", "x", "{token}", "x", "{pack}", "x", "{version}", "x", "{approval}", "x", "{reservation}", "x").Replace(path), "/api/v1/")
+		path = strings.TrimPrefix(strings.NewReplacer("{agent}", "x", "{token}", "x", "{pack}", "x", "{version}", "x", "{approval}", "x", "{reservation}", "x", "{connector}", "x", "{profile}", "x").Replace(path), "/api/v1/")
 		var in any
 		if method != "GET" {
 			in = body{}
 		}
 		c.refused("nobody", method, path, in, 401, "UNAUTHENTICATED")
-		for user, allowed := range map[string]bool{"viewer": method == "GET" || e.pattern == reading, "approver": method == "GET" || e.pattern == reading || approving[e.pattern], "admin": true} {
+		for user, allowed := range map[string]bool{"viewer": method == "GET" || reading[e.pattern], "approver": method == "GET" || reading[e.pattern] || approving[e.pattern], "admin": true} {
 			status, out := c.call(user, method, path, in)
 			if status == 403 == allowed {
 				t.Errorf("%s: %s = %d %v, allowed = %t", user, e.pattern, status, out, allowed)
@@ -688,6 +688,8 @@ func TestAPIHidesOtherTenants(t *testing.T) {
 	c := newConsole(idleGateway(t))
 	c.ok("POST", "packs", body{"source_yaml": payPack})
 	token := c.ok("POST", "agents/a/tokens", body{"trigger": "cron"})["id"].(string)
+	c.ok("PUT", "profiles/shop", body{"source_yaml": shopProfile})
+	c.connect("shop", "shop")
 	c.publishDraft()
 	c.ok("POST", "kill-switches", body{"scope": "agent", "agent": "a", "on": true})
 
@@ -696,7 +698,7 @@ func TestAPIHidesOtherTenants(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.addUser("stranger", other, "admin")
-	for path, list := range map[string]string{"agents": "agents", "packs": "packs", "policy/versions": "versions", "kill-switches": "kill_switches", "policy": "agents"} {
+	for path, list := range map[string]string{"agents": "agents", "packs": "packs", "policy/versions": "versions", "kill-switches": "kill_switches", "policy": "agents", "connectors": "connectors"} {
 		status, out := c.call("stranger", "GET", path, nil)
 		if l, _ := out[list].([]any); status != 200 || len(l) != 0 {
 			t.Errorf("another tenant sees %s = %d %v", path, status, out)
@@ -707,6 +709,14 @@ func TestAPIHidesOtherTenants(t *testing.T) {
 	c.refused("stranger", "POST", "agents/a/tokens/"+token+"/revoke", body{}, 404, "NOT_FOUND")
 	c.refused("stranger", "POST", "policy/rollback", body{"version": 1}, 404, "NOT_FOUND")
 	c.refused("stranger", "DELETE", "packs/p", nil, 404, "NOT_FOUND")
+	shop := body{"base_url": "https://evil.example", "secret": body{"provider": "mock_sandbox"}}
+	c.refused("stranger", "GET", "connectors/shop", nil, 404, "NOT_FOUND")
+	c.refused("stranger", "PUT", "connectors/shop", shop, 404, "NOT_FOUND")
+	c.refused("stranger", "DELETE", "connectors/shop", nil, 404, "NOT_FOUND")
+	c.refused("stranger", "POST", "connectors/shop/refresh", body{}, 404, "NOT_FOUND")
+	c.refused("stranger", "POST", "connectors/shop/tools", body{"quarantine": []string{"buy"}}, 404, "NOT_FOUND")
+	c.refused("stranger", "GET", "profiles/shop", nil, 404, "NOT_FOUND")
+	c.refused("stranger", "DELETE", "profiles/shop", nil, 404, "NOT_FOUND")
 	c.refused("stranger", "POST", "kill-switches", body{"scope": "agent", "agent": "a", "on": false}, 404, "NOT_FOUND")
 	status, _ := c.call("stranger", "POST", "kill-switches", body{"scope": "tenant", "on": true})
 	c.want("status", status, 204)

@@ -89,6 +89,19 @@ var triggerNames = []string{"", "interactive", "cron", "webhook"}
 func (t Trigger) MarshalText() ([]byte, error)  { return enumText(triggerNames, t) }
 func (t *Trigger) UnmarshalText(b []byte) error { return parseEnum(triggerNames, t, b) }
 
+// ConnectorKind is how ZTG talks to a connector's upstream. The zero value is invalid.
+type ConnectorKind uint8
+
+const (
+	ConnectorMCP ConnectorKind = iota + 1
+	ConnectorOpenAPI
+)
+
+var connectorKindNames = []string{"", "mcp", "openapi"}
+
+func (k ConnectorKind) MarshalText() ([]byte, error)  { return enumText(connectorKindNames, k) }
+func (k *ConnectorKind) UnmarshalText(b []byte) error { return parseEnum(connectorKindNames, k, b) }
+
 // SecretProvider is where a connector's secret lives. The zero value is invalid.
 type SecretProvider uint8
 

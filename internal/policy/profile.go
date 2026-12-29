@@ -3,8 +3,11 @@ package policy
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"math/big"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/authreins/ztg/pkg/contracts"
@@ -20,11 +23,11 @@ const (
 // An attribute that cannot be read for certain is left out, so rules that need it deny
 // the call.
 type Profile struct {
-	Version     int         `yaml:"version"`
-	Name        string      `yaml:"name"`
-	Kind        string      `yaml:"kind"`
-	Idempotency Idempotency `yaml:"idempotency"`
-	Operations  []Operation `yaml:"operations"`
+	Version     int                     `yaml:"version"`
+	Name        string                  `yaml:"name"`
+	Kind        contracts.ConnectorKind `yaml:"kind"`
+	Idempotency Idempotency             `yaml:"idempotency"`
+	Operations  []Operation             `yaml:"operations"`
 
 	byTool map[string]*Operation
 }
@@ -58,7 +61,8 @@ type Operation struct {
 	CountryPrefix *FieldSpec  `yaml:"country_prefix"`
 }
 
-// FieldSpec reads a text attribute from an argument, or gives it a fixed value.
+// FieldSpec reads a text attribute from an argument, or gives it a fixed value. In Field and
+// in AmountSpec, a dot leads into an object: "payment.amount". Lists cannot be read.
 type FieldSpec struct {
 	Field string `yaml:"field"`
 	Value string `yaml:"value"`
@@ -71,7 +75,7 @@ type AmountSpec struct {
 	// MinorUnits is an argument that already holds cents.
 	MinorUnits string `yaml:"minor_units"`
 	// Product is a list of decimal arguments whose product is the amount in whole
-	// currency units, such as quantity and price. It is rounded up.
+	// currency units, such as quantity and price, or just the amount. It is rounded up.
 	Product []string `yaml:"product"`
 	// OnlyIf leaves the amount out unless every argument here has the given value.
 	OnlyIf map[string]string `yaml:"only_if"`
@@ -95,8 +99,8 @@ func ParseProfile(data []byte) (*Profile, error) {
 		return nil, fmt.Errorf("unsupported version %d, want 1", p.Version)
 	case !slugPattern.MatchString(p.Name):
 		return nil, fmt.Errorf("invalid profile name %q", p.Name)
-	case p.Kind != "mcp" && p.Kind != "openapi":
-		return nil, fmt.Errorf("invalid kind %q", p.Kind)
+	case p.Kind == 0:
+		return nil, errors.New("kind is required: mcp or openapi")
 	}
 	switch p.Idempotency.Strategy {
 	case "header", "body_field":
@@ -120,7 +124,7 @@ func ParseProfile(data []byte) (*Profile, error) {
 		if err := op.check(p.Kind); err != nil {
 			return nil, fmt.Errorf("%s: %w", op.Tool, err)
 		}
-		if route := op.Method + " " + op.Path; p.Kind == "openapi" {
+		if route := op.Method + " " + op.Path; p.Kind == contracts.ConnectorOpenAPI {
 			if routes[route] {
 				return nil, fmt.Errorf("%s: duplicate route %s", op.Tool, route)
 			}
@@ -130,14 +134,14 @@ func ParseProfile(data []byte) (*Profile, error) {
 	return p, nil
 }
 
-func (op *Operation) check(kind string) error {
+func (op *Operation) check(kind contracts.ConnectorKind) error {
 	if op.ActionClass != ActionRead && op.ActionClass != ActionWrite {
 		return fmt.Errorf("invalid action_class %q", op.ActionClass)
 	}
-	if kind == "mcp" && op.Method+op.Path != "" {
+	if kind == contracts.ConnectorMCP && op.Method+op.Path != "" {
 		return errors.New("an MCP tool has no method or path")
 	}
-	if kind == "openapi" {
+	if kind == contracts.ConnectorOpenAPI {
 		if op.Method == "" || !strings.HasPrefix(op.Path, "/") {
 			return errors.New("method and path are required")
 		}
@@ -148,9 +152,24 @@ func (op *Operation) check(kind string) error {
 	if a := op.Amount; a != nil && (a.MinorUnits == "") == (len(a.Product) == 0) {
 		return errors.New("amount needs either minor_units or product")
 	}
+	var fields []string
+	if a := op.Amount; a != nil {
+		fields = append(slices.Collect(maps.Keys(a.OnlyIf)), a.Product...)
+		if a.MinorUnits != "" {
+			fields = append(fields, a.MinorUnits)
+		}
+	}
 	for _, f := range []*FieldSpec{op.Currency, op.Symbol, op.OrderType, op.CountryPrefix} {
 		if f != nil && (f.Field == "") == (f.Value == "") {
 			return errors.New("an attribute needs either field or value")
+		}
+		if f != nil && f.Field != "" {
+			fields = append(fields, f.Field)
+		}
+	}
+	for _, f := range fields {
+		if slices.Contains(strings.Split(f, "."), "") {
+			return fmt.Errorf("invalid field %q", f)
 		}
 	}
 	return nil
@@ -196,7 +215,7 @@ func (f *FieldSpec) read(args map[string]any) string {
 	if f.Value != "" {
 		return f.Value
 	}
-	s, _ := args[f.Field].(string)
+	s, _ := argument(args, f.Field).(string)
 	if f.Pattern != nil && !f.Pattern.re.MatchString(s) {
 		return ""
 	}
@@ -214,12 +233,12 @@ func (a *AmountSpec) read(args map[string]any) *contracts.Cents {
 		return nil
 	}
 	for field, want := range a.OnlyIf {
-		if args[field] != want {
+		if argument(args, field) != want {
 			return nil
 		}
 	}
 	if a.MinorUnits != "" {
-		s, ok := numberText(args[a.MinorUnits])
+		s, ok := numberText(argument(args, a.MinorUnits))
 		if !ok || !wholePattern.MatchString(s) {
 			return nil
 		}
@@ -227,7 +246,11 @@ func (a *AmountSpec) read(args map[string]any) *contracts.Cents {
 	}
 	total := big.NewRat(100, 1)
 	for _, field := range a.Product {
-		s, ok := numberText(args[field])
+		v := argument(args, field)
+		if f, ok := v.(float64); ok {
+			v = decimalText(f)
+		}
+		s, ok := numberText(v)
 		if !ok || !decimalPattern.MatchString(s) {
 			return nil
 		}
@@ -236,8 +259,30 @@ func (a *AmountSpec) read(args map[string]any) *contracts.Cents {
 	return roundUp(total)
 }
 
-// numberText returns the digits of a number sent as text or as a JSON integer. A JSON
-// decimal has already become an inexact float, so it is refused.
+// argument finds the argument that a profile names, or returns nil.
+func argument(args map[string]any, field string) any {
+	for {
+		first, rest, nested := strings.Cut(field, ".")
+		if !nested {
+			return args[field]
+		}
+		args, _ = args[first].(map[string]any)
+		field = rest
+	}
+}
+
+// decimalText returns the digits of a JSON decimal. A float64 keeps up to 15 of them exactly.
+// With more it returns "", and the amount counts as missing. Digits that a float64 cannot
+// hold at all, as in 100.00000000000000001, are lost, but they are far less than a cent.
+func decimalText(f float64) string {
+	s := strconv.FormatFloat(f, 'f', -1, 64)
+	if len(strings.Trim(strings.Replace(s, ".", "", 1), "0")) > 15 {
+		return ""
+	}
+	return s
+}
+
+// numberText returns the digits of a number sent as text or as a JSON integer.
 func numberText(v any) (string, bool) {
 	switch v := v.(type) {
 	case string:

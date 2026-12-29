@@ -9,6 +9,7 @@ import (
 	"context"
 	"time"
 
+	"encoding/json/jsontext"
 	"github.com/authreins/ztg/pkg/contracts"
 	"github.com/jackc/pgx/v5/pgtype"
 )
@@ -32,6 +33,23 @@ func (q *Queries) AttachPacks(ctx context.Context, arg AttachPacksParams) (int64
 	return result.RowsAffected(), nil
 }
 
+const deleteConnector = `-- name: DeleteConnector :execrows
+DELETE FROM connectors WHERE tenant_id = $1 AND slug = $2
+`
+
+type DeleteConnectorParams struct {
+	TenantID contracts.TenantID
+	Slug     string
+}
+
+func (q *Queries) DeleteConnector(ctx context.Context, arg DeleteConnectorParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteConnector, arg.TenantID, arg.Slug)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const deletePack = `-- name: DeletePack :execrows
 DELETE FROM policy_packs WHERE tenant_id = $1 AND name = $2
 `
@@ -43,6 +61,23 @@ type DeletePackParams struct {
 
 func (q *Queries) DeletePack(ctx context.Context, arg DeletePackParams) (int64, error) {
 	result, err := q.db.Exec(ctx, deletePack, arg.TenantID, arg.Name)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteProfile = `-- name: DeleteProfile :execrows
+DELETE FROM connector_profiles WHERE tenant_id = $1 AND name = $2
+`
+
+type DeleteProfileParams struct {
+	TenantID contracts.TenantID
+	Name     string
+}
+
+func (q *Queries) DeleteProfile(ctx context.Context, arg DeleteProfileParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteProfile, arg.TenantID, arg.Name)
 	if err != nil {
 		return 0, err
 	}
@@ -61,6 +96,17 @@ type DetachPacksParams struct {
 func (q *Queries) DetachPacks(ctx context.Context, arg DetachPacksParams) error {
 	_, err := q.db.Exec(ctx, detachPacks, arg.TenantID, arg.AgentID)
 	return err
+}
+
+const getExternalID = `-- name: GetExternalID :one
+SELECT aws_external_id::text FROM tenants WHERE id = $1
+`
+
+func (q *Queries) GetExternalID(ctx context.Context, id contracts.TenantID) (string, error) {
+	row := q.db.QueryRow(ctx, getExternalID, id)
+	var aws_external_id string
+	err := row.Scan(&aws_external_id)
+	return aws_external_id, err
 }
 
 const getGuardrails = `-- name: GetGuardrails :one
@@ -170,6 +216,36 @@ func (q *Queries) InsertAgentToken(ctx context.Context, arg InsertAgentTokenPara
 		arg.HumanGroups,
 		arg.CreatedBy,
 		arg.ExpiresAt,
+	)
+	return err
+}
+
+const insertConnector = `-- name: InsertConnector :exec
+INSERT INTO connectors (tenant_id, id, slug, kind, base_url, profile, secret_provider, secret_ref, aws_role_arn)
+VALUES ($1, gen_random_uuid(), $2, $3, $4, $5, $6, $7, $8)
+`
+
+type InsertConnectorParams struct {
+	TenantID       contracts.TenantID
+	Slug           string
+	Kind           string
+	BaseUrl        string
+	Profile        *string
+	SecretProvider string
+	SecretRef      *string
+	AwsRoleArn     *string
+}
+
+func (q *Queries) InsertConnector(ctx context.Context, arg InsertConnectorParams) error {
+	_, err := q.db.Exec(ctx, insertConnector,
+		arg.TenantID,
+		arg.Slug,
+		arg.Kind,
+		arg.BaseUrl,
+		arg.Profile,
+		arg.SecretProvider,
+		arg.SecretRef,
+		arg.AwsRoleArn,
 	)
 	return err
 }
@@ -425,6 +501,61 @@ func (q *Queries) ListAuditEvents(ctx context.Context, arg ListAuditEventsParams
 	return items, nil
 }
 
+const listConnectors = `-- name: ListConnectors :many
+SELECT c.slug, c.kind, c.base_url, c.profile, c.secret_provider, c.secret_ref, c.aws_role_arn, c.lockfile_json, c.created_at, c.updated_at
+FROM connectors c WHERE c.tenant_id = $1 AND (c.slug = $2::text OR $2::text = '') ORDER BY c.slug
+`
+
+type ListConnectorsParams struct {
+	TenantID contracts.TenantID
+	Slug     string
+}
+
+type ListConnectorsRow struct {
+	Slug           string
+	Kind           string
+	BaseUrl        string
+	Profile        *string
+	SecretProvider string
+	SecretRef      *string
+	AwsRoleArn     *string
+	LockfileJson   jsontext.Value
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
+}
+
+// An empty slug means all of them. The external ID is the tenant's own, for its AWS roles.
+func (q *Queries) ListConnectors(ctx context.Context, arg ListConnectorsParams) ([]ListConnectorsRow, error) {
+	rows, err := q.db.Query(ctx, listConnectors, arg.TenantID, arg.Slug)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListConnectorsRow
+	for rows.Next() {
+		var i ListConnectorsRow
+		if err := rows.Scan(
+			&i.Slug,
+			&i.Kind,
+			&i.BaseUrl,
+			&i.Profile,
+			&i.SecretProvider,
+			&i.SecretRef,
+			&i.AwsRoleArn,
+			&i.LockfileJson,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listInDoubt = `-- name: ListInDoubt :many
 SELECT r.id, COALESCE(a.slug, '')::text AS agent, r.sent_at, l.payload
 FROM quota_reservations r JOIN audit_logs l ON l.tenant_id = r.tenant_id AND l.event_id = r.event_id
@@ -557,6 +688,43 @@ func (q *Queries) ListPolicyVersions(ctx context.Context, tenantID contracts.Ten
 	return items, nil
 }
 
+const listProfiles = `-- name: ListProfiles :many
+SELECT p.name, p.source_yaml, p.updated_at FROM connector_profiles p
+WHERE p.tenant_id = $1 AND (p.name = $2::text OR $2::text = '') ORDER BY p.name
+`
+
+type ListProfilesParams struct {
+	TenantID contracts.TenantID
+	Name     string
+}
+
+type ListProfilesRow struct {
+	Name       string
+	SourceYaml string
+	UpdatedAt  time.Time
+}
+
+// An empty name means all of them.
+func (q *Queries) ListProfiles(ctx context.Context, arg ListProfilesParams) ([]ListProfilesRow, error) {
+	rows, err := q.db.Query(ctx, listProfiles, arg.TenantID, arg.Name)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListProfilesRow
+	for rows.Next() {
+		var i ListProfilesRow
+		if err := rows.Scan(&i.Name, &i.SourceYaml, &i.UpdatedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listTickets = `-- name: ListTickets :many
 SELECT t.id, CASE WHEN t.status = 'PENDING' AND t.expires_at <= now() THEN 'EXPIRED' ELSE t.status END::text AS status,
     COALESCE(a.slug, '')::text AS agent, t.created_at, t.expires_at, COALESCE(u.email, '')::text AS decided_by, t.decided_at, l.payload
@@ -617,6 +785,59 @@ func (q *Queries) ListTickets(ctx context.Context, arg ListTicketsParams) ([]Lis
 	return items, nil
 }
 
+const lockConnector = `-- name: LockConnector :one
+SELECT base_url, lockfile_json FROM connectors WHERE tenant_id = $1 AND slug = $2 FOR UPDATE
+`
+
+type LockConnectorParams struct {
+	TenantID contracts.TenantID
+	Slug     string
+}
+
+type LockConnectorRow struct {
+	BaseUrl      string
+	LockfileJson jsontext.Value
+}
+
+func (q *Queries) LockConnector(ctx context.Context, arg LockConnectorParams) (LockConnectorRow, error) {
+	row := q.db.QueryRow(ctx, lockConnector, arg.TenantID, arg.Slug)
+	var i LockConnectorRow
+	err := row.Scan(&i.BaseUrl, &i.LockfileJson)
+	return i, err
+}
+
+const profileInUse = `-- name: ProfileInUse :one
+SELECT EXISTS (SELECT 1 FROM connectors WHERE tenant_id = $1 AND profile = $2::text)
+`
+
+type ProfileInUseParams struct {
+	TenantID contracts.TenantID
+	Name     string
+}
+
+func (q *Queries) ProfileInUse(ctx context.Context, arg ProfileInUseParams) (bool, error) {
+	row := q.db.QueryRow(ctx, profileInUse, arg.TenantID, arg.Name)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const saveProfile = `-- name: SaveProfile :exec
+INSERT INTO connector_profiles (tenant_id, name, source_yaml) VALUES ($1, $2, $3)
+ON CONFLICT (tenant_id, name) DO UPDATE SET source_yaml = EXCLUDED.source_yaml, updated_at = now()
+`
+
+type SaveProfileParams struct {
+	TenantID   contracts.TenantID
+	Name       string
+	SourceYaml string
+}
+
+func (q *Queries) SaveProfile(ctx context.Context, arg SaveProfileParams) error {
+	_, err := q.db.Exec(ctx, saveProfile, arg.TenantID, arg.Name, arg.SourceYaml)
+	return err
+}
+
 const setGuardrails = `-- name: SetGuardrails :exec
 UPDATE tenant_policy_state SET guardrails_yaml = $1 WHERE tenant_id = $2
 `
@@ -628,6 +849,21 @@ type SetGuardrailsParams struct {
 
 func (q *Queries) SetGuardrails(ctx context.Context, arg SetGuardrailsParams) error {
 	_, err := q.db.Exec(ctx, setGuardrails, arg.GuardrailsYaml, arg.TenantID)
+	return err
+}
+
+const setLockfile = `-- name: SetLockfile :exec
+UPDATE connectors SET lockfile_json = $3, updated_at = now() WHERE tenant_id = $1 AND slug = $2
+`
+
+type SetLockfileParams struct {
+	TenantID     contracts.TenantID
+	Slug         string
+	LockfileJson jsontext.Value
+}
+
+func (q *Queries) SetLockfile(ctx context.Context, arg SetLockfileParams) error {
+	_, err := q.db.Exec(ctx, setLockfile, arg.TenantID, arg.Slug, arg.LockfileJson)
 	return err
 }
 
@@ -660,6 +896,40 @@ func (q *Queries) UpdateAgent(ctx context.Context, arg UpdateAgentParams) (contr
 	var id contracts.AgentID
 	err := row.Scan(&id)
 	return id, err
+}
+
+const updateConnector = `-- name: UpdateConnector :execrows
+UPDATE connectors SET lockfile_json = CASE WHEN base_url = $1 THEN lockfile_json ELSE '{}' END,
+    base_url = $1, profile = $2, secret_provider = $3,
+    secret_ref = $4, aws_role_arn = $5, updated_at = now()
+WHERE tenant_id = $6 AND slug = $7
+`
+
+type UpdateConnectorParams struct {
+	BaseUrl        string
+	Profile        *string
+	SecretProvider string
+	SecretRef      *string
+	AwsRoleArn     *string
+	TenantID       contracts.TenantID
+	Slug           string
+}
+
+// Another address can be another server, so its tools need new approvals.
+func (q *Queries) UpdateConnector(ctx context.Context, arg UpdateConnectorParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateConnector,
+		arg.BaseUrl,
+		arg.Profile,
+		arg.SecretProvider,
+		arg.SecretRef,
+		arg.AwsRoleArn,
+		arg.TenantID,
+		arg.Slug,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const updatePack = `-- name: UpdatePack :execrows

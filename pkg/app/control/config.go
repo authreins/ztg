@@ -22,6 +22,9 @@ type Config struct {
 	DatabasePassword string
 	RedisURL         string
 	MasterKey        []byte
+	// AllowPrivateUpstreams lets connectors reach private networks and use http://. It is
+	// refused for a gateway with several tenants.
+	AllowPrivateUpstreams bool
 
 	// Only tests set these.
 	bcryptCost    int
@@ -32,7 +35,7 @@ type Config struct {
 // Format hides the secrets, whatever the verb.
 func (Config) Format(f fmt.State, _ rune) { _, _ = fmt.Fprint(f, "control.Config(hidden)") }
 
-// ConfigFromEnv reads the ZTG_ variables listed in deploy/oss/.env.example. Its errors
+// ConfigFromEnv reads the variables listed in deploy/oss/.env.example. Its errors
 // name every variable that is wrong, but never show a value.
 func ConfigFromEnv(getenv func(string) string) (Config, error) {
 	cfg := Config{
@@ -51,6 +54,13 @@ func ConfigFromEnv(getenv func(string) string) (Config, error) {
 	}
 	if _, err := redis.ParseURL(cfg.RedisURL); err != nil {
 		errs = append(errs, fmt.Errorf("ZTG_REDIS_URL: %w", err))
+	}
+	switch v := getenv("ALLOW_PRIVATE_UPSTREAMS"); v {
+	case "true":
+		cfg.AllowPrivateUpstreams = true
+	case "", "false":
+	default:
+		errs = append(errs, errors.New("ALLOW_PRIVATE_UPSTREAMS must be true or false"))
 	}
 	var err error
 	if cfg.MasterKey, err = auth.ParseMasterKey(getenv("ZTG_MASTER_KEY")); err != nil {

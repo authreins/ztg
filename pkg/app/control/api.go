@@ -13,6 +13,7 @@ import (
 	"github.com/authreins/ztg/internal/auth/login"
 	"github.com/authreins/ztg/internal/engine"
 	"github.com/authreins/ztg/internal/httpjson"
+	"github.com/authreins/ztg/internal/policy"
 	"github.com/authreins/ztg/internal/store/postgres"
 	"github.com/authreins/ztg/internal/tenant"
 	"github.com/authreins/ztg/pkg/contracts"
@@ -73,6 +74,20 @@ func (a *App) endpoints(hooks ext.ControlHooks) []endpoint {
 		{"DELETE /api/v1/packs/{pack}", admin, a.deletePack},
 		{"GET /api/v1/guardrails", viewer, a.showGuardrails},
 		{"PUT /api/v1/guardrails", admin, a.updateGuardrails},
+
+		{"GET /api/v1/connectors", viewer, a.listConnectors},
+		{"POST /api/v1/connectors", admin, a.createConnector},
+		{"GET /api/v1/connectors/{connector}", viewer, a.showConnector},
+		{"PUT /api/v1/connectors/{connector}", admin, a.updateConnector},
+		{"DELETE /api/v1/connectors/{connector}", admin, a.deleteConnector},
+		{"POST /api/v1/connectors/{connector}/refresh", admin, a.refreshConnector},
+		{"POST /api/v1/connectors/{connector}/tools", admin, a.approveTools},
+		// A viewer may, because it saves nothing.
+		{"POST /api/v1/connectors/{connector}/draft", viewer, a.draftConnector},
+		{"GET /api/v1/profiles", viewer, a.listProfiles},
+		{"GET /api/v1/profiles/{profile}", viewer, a.showProfile},
+		{"PUT /api/v1/profiles/{profile}", admin, a.saveProfile},
+		{"DELETE /api/v1/profiles/{profile}", admin, a.deleteProfile},
 
 		{"GET /api/v1/policy", viewer, a.showPolicy},
 		{"POST /api/v1/policy/publish", admin, a.publishPolicy},
@@ -177,6 +192,10 @@ func (a *App) fail(w http.ResponseWriter, r *http.Request, err error) {
 		{postgres.ErrAgentExists, http.StatusConflict, "AGENT_EXISTS"},
 		{postgres.ErrPackExists, http.StatusConflict, "PACK_EXISTS"},
 		{postgres.ErrPackInUse, http.StatusConflict, "PACK_IN_USE"},
+		{postgres.ErrConnectorExists, http.StatusConflict, "CONNECTOR_EXISTS"},
+		{postgres.ErrConnectorChanged, http.StatusConflict, "CONNECTOR_CHANGED"},
+		{postgres.ErrProfileInUse, http.StatusConflict, "PROFILE_IN_USE"},
+		{policy.ErrToolChanged, http.StatusConflict, "TOOL_CHANGED"},
 		{postgres.ErrNotPending, http.StatusConflict, "NOT_PENDING"},
 		{postgres.ErrNotInDoubt, http.StatusConflict, "NOT_IN_DOUBT"},
 		{postgres.ErrUnknownPack, http.StatusUnprocessableEntity, "UNKNOWN_PACK"},

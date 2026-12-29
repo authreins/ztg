@@ -187,16 +187,23 @@ func (a *App) showPolicy(r *request) (any, error) {
 		Published *policy.Summary `json:"published"`
 		Draft     *policy.Summary `json:"draft"`
 	}
+	type connectorView struct {
+		Slug string `json:"slug"`
+		// Published and Draft are null in the same way.
+		Published *contracts.Connector `json:"published"`
+		Draft     *contracts.Connector `json:"draft"`
+	}
 	answer := struct {
 		Active *postgres.PolicyVersion `json:"active"`
 		// Delivered says that Redis has the active version, where the runtimes get it.
 		Delivered bool `json:"delivered"`
 		// DraftSHA256 is what publishing asks for. It is empty if the draft is not valid.
-		DraftSHA256 string      `json:"draft_sha256"`
-		Changed     bool        `json:"changed"`
-		Problem     string      `json:"problem,omitempty"`
-		Agents      []agentView `json:"agents"`
-	}{Changed: true, Agents: []agentView{}}
+		DraftSHA256 string          `json:"draft_sha256"`
+		Changed     bool            `json:"changed"`
+		Problem     string          `json:"problem,omitempty"`
+		Agents      []agentView     `json:"agents"`
+		Connectors  []connectorView `json:"connectors"`
+	}{Changed: true, Agents: []agentView{}, Connectors: []connectorView{}}
 
 	p, err := a.policies(r)
 	if err != nil {
@@ -217,6 +224,15 @@ func (a *App) showPolicy(r *request) (any, error) {
 	}
 	for _, agent := range agents {
 		answer.Agents = append(answer.Agents, agentView{agent.ID, agent.Slug, summary(p.published, agent.ID), summary(p.draft, agent.ID)})
+	}
+	slugs := map[string]bool{}
+	for _, b := range []contracts.PolicyBundle{p.activeBundle, p.draftBundle} {
+		for _, c := range b.Connectors {
+			slugs[c.Slug] = true
+		}
+	}
+	for _, slug := range slices.Sorted(maps.Keys(slugs)) {
+		answer.Connectors = append(answer.Connectors, connectorView{slug, published(p.published, slug), published(p.draft, slug)})
 	}
 	return answer, nil
 }
@@ -246,7 +262,7 @@ func (a *App) policies(r *request) (p policies, err error) {
 			return p, err
 		}
 	}
-	src, err := a.store.Draft(r.Context())
+	src, err := a.store.Draft(r.Context(), a.library.ProfileSources)
 	if err == nil {
 		p.draftBundle, err = buildDraft(src, next)
 	}
@@ -268,6 +284,14 @@ func summary(c *policy.Compiled, agent contracts.AgentID) *policy.Summary {
 		return nil
 	}
 	return &s
+}
+
+// published returns what a policy says about a connector, or nil.
+func published(c *policy.Compiled, slug string) *contracts.Connector {
+	if c == nil || c.Connector(slug) == nil {
+		return nil
+	}
+	return &c.Connector(slug).Connector
 }
 
 // openVersion reads and verifies a published version.
@@ -313,7 +337,7 @@ func (a *App) publishPolicy(r *request) (any, error) {
 		return nil, err
 	}
 	return a.publish(r, 0, func(q *sqlcgen.Queries, version int64) (contracts.PolicyBundle, error) {
-		src, err := postgres.ReadDraft(r.Context(), r.tenant, q)
+		src, err := postgres.ReadDraft(r.Context(), r.tenant, q, a.library.ProfileSources)
 		if err != nil {
 			return contracts.PolicyBundle{}, err
 		}
@@ -325,7 +349,8 @@ func (a *App) publishPolicy(r *request) (any, error) {
 	})
 }
 
-// rollBackPolicy publishes an older version again. The draft stays as it is.
+// rollBackPolicy publishes an older version again, but with the connectors that are published
+// now. The draft stays as it is.
 func (a *App) rollBackPolicy(r *request) (any, error) {
 	in, err := decode[struct {
 		Version int64 `json:"version"`
@@ -345,7 +370,15 @@ func (a *App) rollBackPolicy(r *request) (any, error) {
 		if err != nil {
 			return b, err
 		}
-		return policy.Reissue(b, version, time.Now().UTC(), policyLease)
+		s, err = postgres.ReadPolicyVersion(r.Context(), r.tenant, q, version-1)
+		if err != nil {
+			return b, err
+		}
+		active, err := a.openBundle(s, r.tenant)
+		if err != nil {
+			return b, err
+		}
+		return policy.Reissue(b, active.Connectors, version, time.Now().UTC(), policyLease)
 	})
 }
 

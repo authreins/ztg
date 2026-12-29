@@ -8,6 +8,7 @@ import (
 
 func TestSimulate(t *testing.T) {
 	c := newConsole(idleGateway(t))
+	c.connect("stripe-api", "stripe-api")
 	c.ok("POST", "packs", body{"template": "stripe-safe"})
 	agent := body{"name": "Finance", "caller_mode": "single_owner", "packs": []string{"stripe-safe"}}
 	c.ok("PUT", "agents/a", agent)
@@ -25,10 +26,10 @@ func TestSimulate(t *testing.T) {
 	limits := []any{body{"id": "stripe-safe/daily-refunds", "scope": "agent", "window_seconds": 86400.0, "max_cents": 100000.0, "currency": "USD"}}
 
 	out := ask(refund(`{"charge": "ch_1", "amount": 2000, "currency": "usd"}`))
-	c.want("an allowed refund", out, body{
-		"known": true, "action_class": "write", "untrusted": false, "amount_cents": 2000.0, "currency": "USD", "published": nil,
-		"draft": body{"decision": "ALLOW", "mode": "ENFORCE", "retryable_with_modification": false, "violations": []any{}, "rule_ids": []any{"stripe-safe/refunds"}, "limits": limits},
-	})
+	c.want("an allowed refund", out, body{"published": nil, "draft": body{
+		"decision": "ALLOW", "mode": "ENFORCE", "retryable_with_modification": false, "violations": []any{}, "rule_ids": []any{"stripe-safe/refunds"}, "limits": limits,
+		"reads": body{"known": true, "action_class": "write", "untrusted": false, "amount_cents": 2000.0, "currency": "USD"},
+	}})
 	for name, tt := range map[string]struct {
 		in, decision, status, rule string
 	}{
@@ -49,8 +50,8 @@ func TestSimulate(t *testing.T) {
 			t.Errorf("%s = %v, want %s %s by %s", name, out["draft"], tt.decision, tt.status, tt.rule)
 		}
 		known := tt.in != "" && !strings.Contains(tt.in, `"drop"`) && !strings.Contains(tt.in, `"other"`)
-		if out["known"] != known || out["untrusted"] != !known {
-			t.Errorf("%s: known = %v, untrusted = %v", name, out["known"], out["untrusted"])
+		if field(out, "draft", "reads", "known") != known || field(out, "draft", "reads", "untrusted") != !known {
+			t.Errorf("%s: reads = %v", name, field(out, "draft", "reads"))
 		}
 	}
 
@@ -68,6 +69,7 @@ func TestSimulate(t *testing.T) {
 		"decision": "DENY", "mode": "ENFORCE", "deny_status": "QUOTA_EXCEEDED", "retryable_with_modification": false, "rule_ids": []any{"stripe-safe/daily-refunds"},
 		"violations": []any{body{"rule_id": "stripe-safe/daily-refunds", "message": "this limit has no room for the call, even when nothing else has used it"}},
 		"limits":     []any{body{"id": "stripe-safe/daily-refunds", "scope": "agent", "window_seconds": 86400.0, "max_cents": 1999.0, "currency": "USD"}},
+		"reads":      body{"known": true, "action_class": "write", "untrusted": false, "amount_cents": 2000.0, "currency": "USD"},
 	})
 	c.want("a refund that just fits", field(ask(refund(`{"amount": 1999, "currency": "usd"}`)), "draft", "decision"), "ALLOW")
 	c.ok("PUT", "packs/stripe-safe", body{"source_yaml": strings.Replace(source, "max_cents: 100000\n    currency: USD", "max_calls: 0", 1)})
@@ -77,6 +79,18 @@ func TestSimulate(t *testing.T) {
 	agent["mode"] = "SHADOW"
 	c.ok("PUT", "agents/a", agent)
 	c.want("shadow mode", [2]any{field(ask(in), "published", "mode"), field(ask(in), "draft", "mode")}, [2]any{"ENFORCE", "SHADOW"})
+
+	// A quarantined tool is blocked whatever the rules say, even in shadow mode.
+	c.ok("POST", "connectors/stripe-api/tools", body{"quarantine": []string{"create_refund"}})
+	out = ask(in)
+	c.want("quarantined in the draft only", [3]any{field(out, "published", "decision"), field(out, "draft", "decision"), field(out, "draft", "mode")}, [3]any{"ALLOW", "DENY", "ENFORCE"})
+	c.want("the reason", [2]any{field(out, "draft", "deny_status"), field(out, "draft", "violations", 0, "message")}, [2]any{"POLICY_DENIED", "the tool is not approved for this connector"})
+
+	// Each policy reads the call with the profile that it holds.
+	c.ok("PUT", "profiles/mine", body{"source_yaml": "version: 1\nname: mine\nkind: openapi\nidempotency: {strategy: none}\noperations:\n  - {tool: create_refund, method: POST, path: /v1/refunds, action_class: write}"})
+	c.ok("PUT", "connectors/stripe-api", body{"base_url": "https://stripe-api.example", "profile": "mine", "secret": body{"provider": "mock_sandbox"}})
+	out = ask(in)
+	c.want("amounts", [2]any{field(out, "published", "reads", "amount_cents"), field(out, "draft", "reads", "amount_cents")}, [2]any{2000.0, nil})
 
 	// A policy that cannot be read says so.
 	if _, err := c.admin.Exec(t.Context(), "UPDATE policy_packs SET source_yaml = 'x'"); err != nil {
@@ -94,6 +108,8 @@ func (r rawJSON) MarshalJSON() ([]byte, error) { return []byte(r), nil }
 
 func TestSimulateChecksItsInput(t *testing.T) {
 	c := newConsole(idleGateway(t))
+	c.ok("PUT", "profiles/shop", body{"source_yaml": shopProfile})
+	c.connect("shop", "shop")
 	c.ok("POST", "packs", body{"source_yaml": payPack + "  - {id: ops, tools: [buy], groups: [ops], window: 1h, max_calls: 0}\n"})
 	c.ok("POST", "agents", body{"slug": "bot", "name": "bot", "caller_mode": "shared_bot", "packs": []string{"p"}})
 	good := body{"agent": "bot", "connector": "shop", "tool": "buy", "trigger": "interactive"}

@@ -19,6 +19,7 @@ type Source struct {
 	Lease      time.Duration
 	Guardrails *Document
 	Agents     []AgentSource
+	Connectors []contracts.Connector
 }
 
 type AgentSource struct {
@@ -38,6 +39,7 @@ func Build(src Source) (contracts.PolicyBundle, error) {
 		Version:        src.Version,
 		IssuedAt:       src.IssuedAt,
 		LeaseExpiresAt: src.IssuedAt.Add(src.Lease),
+		Connectors:     src.Connectors,
 	}
 	for _, a := range src.Agents {
 		p := contracts.AgentPolicy{AgentID: a.ID, Slug: a.Slug, CallerMode: a.CallerMode, Mode: a.Mode}
@@ -51,9 +53,11 @@ func Build(src Source) (contracts.PolicyBundle, error) {
 	return seal(b)
 }
 
-// Reissue makes a new version out of an older one, for a rollback.
-func Reissue(b contracts.PolicyBundle, version int64, issuedAt time.Time, lease time.Duration) (contracts.PolicyBundle, error) {
-	b.Version, b.IssuedAt, b.LeaseExpiresAt = version, issuedAt, issuedAt.Add(lease)
+// Reissue makes a new version out of an older one, for a rollback. It takes the connectors
+// from now, because an address, a secret or an approved tool from back then may since have
+// turned out to be unsafe.
+func Reissue(b contracts.PolicyBundle, now []contracts.Connector, version int64, issuedAt time.Time, lease time.Duration) (contracts.PolicyBundle, error) {
+	b.Connectors, b.Version, b.IssuedAt, b.LeaseExpiresAt = now, version, issuedAt, issuedAt.Add(lease)
 	return seal(b)
 }
 
@@ -110,6 +114,24 @@ type Compiled struct {
 	policySHA256   string
 	leaseExpiresAt time.Time
 	agents         map[contracts.AgentID]*agentPolicy
+	connectors     map[string]*Connector
+}
+
+// Connector is an upstream that is ready for calls. A nil one is unknown and approves nothing.
+type Connector struct {
+	contracts.Connector
+	// Profile is nil if the connector has none.
+	Profile  *Profile
+	approved map[string]string
+}
+
+// ApprovedSHA256 returns the hash that a tool's definition must have, or "" if the tool is
+// quarantined.
+func (c *Connector) ApprovedSHA256(tool string) string {
+	if c == nil {
+		return ""
+	}
+	return c.approved[tool]
 }
 
 type agentPolicy struct {
@@ -157,7 +179,40 @@ func Compile(b contracts.PolicyBundle) (*Compiled, error) {
 			return nil, fmt.Errorf("agent %q: %w", a.Slug, err)
 		}
 	}
+	if c.connectors, err = compileConnectors(b.Connectors); err != nil {
+		return nil, err
+	}
 	return c, nil
+}
+
+func compileConnectors(all []contracts.Connector) (map[string]*Connector, error) {
+	compiled := map[string]*Connector{}
+	for _, in := range all {
+		if !slugPattern.MatchString(in.Slug) || compiled[in.Slug] != nil {
+			return nil, fmt.Errorf("invalid or duplicate connector %q", in.Slug)
+		}
+		if in.Kind == 0 || in.BaseURL == "" || in.Secret.Provider == 0 {
+			return nil, fmt.Errorf("connector %q: a kind, an address and a secret are required", in.Slug)
+		}
+		c := &Connector{Connector: in, approved: map[string]string{}}
+		if in.Profile != "" {
+			var err error
+			if c.Profile, err = ParseProfile([]byte(in.Profile)); err != nil {
+				return nil, fmt.Errorf("profile of connector %q: %w", in.Slug, err)
+			}
+			if c.Profile.Kind != in.Kind {
+				return nil, fmt.Errorf("connector %q and its profile are not of the same kind", in.Slug)
+			}
+		}
+		for _, t := range in.Tools {
+			if t.Name == "" || t.SHA256 == "" || c.approved[t.Name] != "" {
+				return nil, fmt.Errorf("connector %q: incomplete or duplicate tool %q", in.Slug, t.Name)
+			}
+			c.approved[t.Name] = t.SHA256
+		}
+		compiled[in.Slug] = c
+	}
+	return compiled, nil
 }
 
 func compileAgent(env *cel.Env, a contracts.AgentPolicy, conditions map[string]*condition) (*agentPolicy, error) {
@@ -206,6 +261,9 @@ func compileAgent(env *cel.Env, a contracts.AgentPolicy, conditions map[string]*
 }
 
 func (c *Compiled) Version() int64 { return c.version }
+
+// Connector returns nil if the policy does not know the connector.
+func (c *Compiled) Connector(slug string) *Connector { return c.connectors[slug] }
 
 // CallerMode returns who stands behind an agent, or zero if the policy does not know it.
 func (c *Compiled) CallerMode(agent contracts.AgentID) contracts.CallerMode {

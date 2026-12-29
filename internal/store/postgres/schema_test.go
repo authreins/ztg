@@ -87,6 +87,7 @@ func TestGrants(t *testing.T) {
 		"ztg_app agents DELETE INSERT SELECT UPDATE",
 		"ztg_app audit_heads INSERT SELECT UPDATE",
 		"ztg_app audit_logs INSERT SELECT",
+		"ztg_app connector_profiles DELETE INSERT SELECT UPDATE",
 		"ztg_app connectors DELETE INSERT SELECT UPDATE",
 		"ztg_app hitl_tickets INSERT SELECT UPDATE",
 		"ztg_app login_attempts DELETE INSERT SELECT UPDATE",
@@ -359,6 +360,7 @@ func TestTenantIsolation(t *testing.T) {
 				`INSERT INTO sessions (tenant_id, token_sha256, user_id, expires_at) VALUES ($1, sha256(''), $1, now())`,
 				`INSERT INTO login_attempts (tenant_id, email, tries, ends_at) VALUES ($1, 'a@example.com', 1, now())`,
 				`INSERT INTO connectors (tenant_id, id, slug, kind, profile, base_url, secret_provider) VALUES ($1, $1, 'c', 'mcp', 'p', 'https://example.com', 'mock_sandbox')`,
+				`INSERT INTO connector_profiles (tenant_id, name, source_yaml) VALUES ($1, 'p', '')`,
 				`INSERT INTO policy_packs (tenant_id, id, name, source_yaml) VALUES ($1, $1, 'p', '')`,
 				`INSERT INTO agents (tenant_id, id, slug, name, caller_mode) VALUES ($1, $1, 'a', 'a', 'autonomous')`,
 				`INSERT INTO agent_tokens (tenant_id, id, agent_id, trigger, expires_at) VALUES ($1, $1, $1, 'cron', now())`,
@@ -397,7 +399,7 @@ func TestTenantIsolation(t *testing.T) {
 	}
 	tables := queryStrings(t, admin, `SELECT relname::text FROM pg_class WHERE relnamespace = 'public'::regnamespace
 		AND relkind IN ('r', 'p') AND NOT relispartition AND relname <> 'schema_migrations' ORDER BY relname`)
-	if len(tables) < 17 {
+	if len(tables) < 18 {
 		t.Fatalf("found only %d tables: %v", len(tables), tables)
 	}
 	for _, table := range tables {

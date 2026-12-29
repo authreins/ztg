@@ -15,11 +15,12 @@ import (
 var files embed.FS
 
 // Library is every built-in pack and profile, by name. The packs are templates: a tenant
-// uses its own copy, made from Sources.
+// uses its own copy, made from Sources. The profiles are used as they are.
 type Library struct {
-	Packs    map[string]*policy.Document
-	Sources  map[string][]byte
-	Profiles map[string]*policy.Profile
+	Packs          map[string]*policy.Document
+	Sources        map[string][]byte
+	Profiles       map[string]*policy.Profile
+	ProfileSources map[string][]byte
 }
 
 // Load parses the embedded files.
@@ -38,7 +39,13 @@ func Load() (Library, error) {
 			return Library{}, err
 		}
 	}
-	return Library{packs, sources, profiles}, nil
+	profileSources := map[string][]byte{}
+	for name := range profiles {
+		if profileSources[name], err = files.ReadFile("profiles/" + name + ".yaml"); err != nil {
+			return Library{}, err
+		}
+	}
+	return Library{packs, sources, profiles, profileSources}, nil
 }
 
 func parseAll[T any](glob string, parse func([]byte) (*T, error), name func(*T) string) (map[string]*T, error) {

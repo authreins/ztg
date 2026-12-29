@@ -324,6 +324,11 @@ func TestConfigFromEnv(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	for value, want := range map[string]bool{"true": true, "false": false, "": false} {
+		if cfg, err := ConfigFromEnv(env("ALLOW_PRIVATE_UPSTREAMS", value)); err != nil || cfg.AllowPrivateUpstreams != want {
+			t.Errorf("ALLOW_PRIVATE_UPSTREAMS=%q = %t, %v", value, cfg.AllowPrivateUpstreams, err)
+		}
+	}
 	if cfg.ListenAddr != ":8080" || cfg.PublicURL != "http://localhost:3000" {
 		t.Errorf("defaults = %q, %q", cfg.ListenAddr, cfg.PublicURL)
 	}
@@ -347,6 +352,7 @@ func TestConfigFromEnv(t *testing.T) {
 		{"ZTG_REDIS_URL", "redis://cache?password=s3cret"},
 		{"ZTG_MASTER_KEY", ""},
 		{"ZTG_MASTER_KEY", "s3cret"},
+		{"ALLOW_PRIVATE_UPSTREAMS", "yes"},
 	} {
 		_, err := ConfigFromEnv(env(tc.name, tc.value))
 		if err == nil || !strings.Contains(err.Error(), tc.name) || strings.Contains(err.Error(), "s3cret") {

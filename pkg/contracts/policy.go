@@ -12,6 +12,26 @@ type PolicyBundle struct {
 	IssuedAt       time.Time     `json:"issued_at"`
 	LeaseExpiresAt time.Time     `json:"lease_expires_at"`
 	Agents         []AgentPolicy `json:"agents"`
+	Connectors     []Connector   `json:"connectors,omitempty"`
+}
+
+// Connector is an upstream that agents can reach through ZTG.
+type Connector struct {
+	Slug    string        `json:"slug"`
+	Kind    ConnectorKind `json:"kind"`
+	BaseURL string        `json:"base_url"`
+	Secret  SecretRef     `json:"secret"`
+	// Profile is the Connector Profile as YAML. Without one, every tool is an untrusted
+	// write that nothing else is known about.
+	Profile string `json:"profile_yaml,omitempty"`
+	// Tools are the approved ones, by name. Every other tool is quarantined.
+	Tools []ApprovedTool `json:"tools"`
+}
+
+// ApprovedTool may be used only while its definition has this hash.
+type ApprovedTool struct {
+	Name   string `json:"name"`
+	SHA256 string `json:"sha256"`
 }
 
 // SignedBundle carries the exact bundle bytes that were signed, so verifying never

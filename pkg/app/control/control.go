@@ -15,6 +15,8 @@ import (
 	"github.com/authreins/ztg/internal/auth/login"
 	"github.com/authreins/ztg/internal/bus/redis"
 	"github.com/authreins/ztg/internal/httpjson"
+	"github.com/authreins/ztg/internal/proxy"
+	"github.com/authreins/ztg/internal/secrets"
 	"github.com/authreins/ztg/internal/store/postgres"
 	"github.com/authreins/ztg/internal/tenant"
 	"github.com/authreins/ztg/packs"
@@ -38,8 +40,11 @@ type App struct {
 	bus     *redis.Bus
 	sink    ext.AuditSink
 	library packs.Library
-	replica string
-	handler http.Handler
+	secrets secrets.Router
+	// upstream connects to the connectors' servers.
+	upstream *http.Client
+	replica  string
+	handler  http.Handler
 	// auth is who signs users in, for requests that run long enough to be checked again.
 	auth ext.AuthProvider
 	// stopping is closed when the server shuts down, so that open streams end.
@@ -55,6 +60,9 @@ type App struct {
 func NewControlApp(ctx context.Context, cfg Config, hooks ext.ControlHooks, log *slog.Logger) (*App, error) {
 	if hooks.Auth == nil && !hooks.SingleTenant {
 		return nil, errors.New("the local login serves one tenant only: set ControlHooks.Auth, or SingleTenant")
+	}
+	if cfg.AllowPrivateUpstreams && !hooks.SingleTenant {
+		return nil, errors.New("ALLOW_PRIVATE_UPSTREAMS=true would let every tenant into the private network: turn it off")
 	}
 	passwords := postgres.Passwords{App: cfg.DatabasePassword, Relay: cfg.DatabasePassword}
 	if err := postgres.Migrate(ctx, cfg.AdminDatabaseURL, passwords, time.Now()); err != nil {
@@ -95,6 +103,10 @@ func (a *App) open(ctx context.Context, hooks ext.ControlHooks) error {
 	if a.library, err = packs.Load(); err != nil {
 		return err
 	}
+	if a.secrets, err = secrets.NewRouter(ctx, hooks.SingleTenant); err != nil {
+		a.log.WarnContext(ctx, "a secret provider is off", "error", err)
+	}
+	a.upstream = proxy.NewClient(a.cfg.AllowPrivateUpstreams)
 	a.handler, err = a.routes(ctx, hooks)
 	return err
 }

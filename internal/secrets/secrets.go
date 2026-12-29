@@ -1,11 +1,14 @@
 package secrets
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"os"
 	"regexp"
+
+	"github.com/aws/aws-sdk-go-v2/config"
 
 	"github.com/authreins/ztg/pkg/contracts"
 	"github.com/authreins/ztg/pkg/ext"
@@ -36,6 +39,31 @@ func (r Router) Resolve(ctx context.Context, tenant contracts.TenantID, ref cont
 		return nil, errors.New("the secret is empty")
 	}
 	return secret, nil
+}
+
+// NewRouter returns every provider that this gateway may use. LocalEnv is only for a gateway
+// with one tenant, because its variables belong to nobody in particular.
+func NewRouter(ctx context.Context, singleTenant bool) (Router, error) {
+	r := Router{contracts.SecretSandbox: Sandbox{}}
+	if singleTenant {
+		r[contracts.SecretLocalEnv] = LocalEnv{}
+	}
+	// ZTG's own AWS identity, from the usual places. This makes no request yet.
+	cfg, err := config.LoadDefaultConfig(ctx)
+	if err != nil {
+		return r, fmt.Errorf("AWS Secrets Manager is switched off: %w", err)
+	}
+	cfg.Region = cmp.Or(cfg.Region, "us-east-1") // for STS only, a secret's ARN has its own
+	r[contracts.SecretAWS] = NewAWS(cfg)
+	return r, nil
+}
+
+// Evict forgets the logins that a tenant's secrets were read with. Call it when one of its
+// connectors changes or is deleted, and on a kill-switch.
+func (r Router) Evict(tenant contracts.TenantID) {
+	if a, ok := r[contracts.SecretAWS].(*AWS); ok {
+		a.Evict(tenant)
+	}
 }
 
 // LocalEnv reads secrets from ZTG's own environment, for a single-tenant install. Only
