@@ -225,7 +225,7 @@ func TestEngineInDoubt(t *testing.T) {
 	if key == "" || sameKey != key {
 		t.Errorf("keys = %q and %q", key, sameKey)
 	}
-	// A refused retry proves nothing about the first call. A vendor like Alpaca gets no retry.
+	// A refused retry proves nothing about the first call. Without retry_safe there is no retry.
 	f.profile = strings.Replace(f.profile, ", retry_safe: true", "", 1)
 	f.publish(2, "stripe-api")
 	blocked, _ := f.do(c, engine.OutcomeDone)
@@ -244,8 +244,6 @@ func TestEngineRetryOfEveryConnector(t *testing.T) {
 	}{
 		"stripe-api": {"create_refund", true},
 		"stripe":     {"stripe_api_write", false},
-		"alpaca":     {"create_order", false},
-		"twilio":     {"create_message", false},
 	} {
 		// Whatever the vendor answers to the retry, the first call stays in doubt.
 		for _, status := range []int{400, 401, 404, 422, 429, 409, 500, 503} {

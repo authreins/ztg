@@ -197,10 +197,10 @@ func TestRollbackKeepsTheConnectors(t *testing.T) {
 
 func TestProfilesAPI(t *testing.T) {
 	c := newConsole(idleGateway(t))
-	c.want("built in", len(c.ok("GET", "profiles", nil)["profiles"].([]any)), 4)
+	c.want("built in", len(c.ok("GET", "profiles", nil)["profiles"].([]any)), 2)
 	c.want("a built-in one", []any{c.ok("GET", "profiles/stripe", nil)["built_in"], c.ok("GET", "profiles/stripe", nil)["kind"]}, []any{true, "mcp"})
 	c.want("saved", c.ok("PUT", "profiles/shop", body{"source_yaml": shopProfile}), body{"name": "shop", "kind": "openapi", "source_yaml": shopProfile, "built_in": false})
-	c.want("the order", field(c.ok("GET", "profiles", nil), "profiles", 1, "name"), "shop")
+	c.want("the order", field(c.ok("GET", "profiles", nil), "profiles", 0, "name"), "shop")
 	c.connect("shop", "shop")
 	c.refused("admin", "DELETE", "profiles/shop", nil, 409, "PROFILE_IN_USE")
 	c.ok("GET", "profiles/shop", nil)
@@ -253,7 +253,7 @@ func TestConnectorsRefuseBadInput(t *testing.T) {
 		"a key in the path": with("base_url", "https://shop.example/"+key), "a password": with("base_url", "https://a:"+key+"@shop.example"), "a long address": with("base_url", "https://shop.example/"+strings.Repeat("a", maxAddress)),
 		"no secret": with("secret", body{}), "a key for AWS": secret("aws_secrets_manager", key, role), "a key as the role": secret("aws_secrets_manager", arn, key), "no role": secret("aws_secrets_manager", arn, ""),
 		"a key for env": secret("local_env", key, ""), "ZTG's own variable": secret("local_env", "ZTG_MASTER_KEY", ""), "env with a role": secret("local_env", "ZTG_SECRET_A", role),
-		"a key for the sandbox": secret("mock_sandbox", key, ""), "an unknown profile": with("profile", "nothing"), "a REST profile": with("profile", "twilio"),
+		"a key for the sandbox": secret("mock_sandbox", key, ""), "an unknown profile": with("profile", "nothing"), "a REST profile": with("profile", "stripe-api"),
 	} {
 		if m := c.refused("admin", "POST", "connectors", in, 422, "INVALID"); m == "" || strings.Contains(m, "sk_") {
 			t.Errorf("%s: message = %q", name, m)

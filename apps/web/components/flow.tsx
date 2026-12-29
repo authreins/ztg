@@ -48,7 +48,7 @@ export function Flow() {
       <div className="absolute top-1/2 left-1/2 grid size-34 -translate-1/2 place-items-center rounded-full bg-deep text-primary-foreground shadow-card ring-10 ring-deep/8">
         <Mark className="size-16" />
       </div>
-      <Ends names={["Stripe", "Alpaca", "Twilio", "MCP servers"]} className="bottom-0" />
+      <Ends names={["Stripe", "MCP servers", "REST APIs", "Your APIs"]} className="bottom-0" />
     </div>
   );
 }

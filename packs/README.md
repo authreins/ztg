@@ -1,20 +1,12 @@
 # packs
 
-Starter Policy Packs and Connector Profiles, embedded into the binaries.
+The starter Policy Pack and its Connector Profiles, embedded into the binaries.
 
 | Pack | Connector names it expects | What it allows |
 | :--- | :--- | :--- |
 | `stripe-safe` | `stripe` (hosted MCP), `stripe-api` (REST) | Invoice reads, USD refunds up to $50, up to $500 with approval, $1,000 a day |
-| `alpaca-defensive` | `alpaca` | Limit buys of plain stocks up to $1,000, up to $5,000 with approval, $10,000 a day; sales with approval |
-| `twilio-anti-fraud` | `twilio` | Texts to the US and its territories, Canada and the UK, 20 an hour; calls with approval |
 
-The secret of a connector is one value:
-
-| Connector | Secret |
-| :--- | :--- |
-| `stripe`, `stripe-api` | the API key |
-| `alpaca` | `KEY_ID:SECRET_KEY` |
-| `twilio` | `API_KEY_SID:API_KEY_SECRET`, or `ACCOUNT_SID:AUTH_TOKEN` |
+The secret of a connector is one value, here the Stripe API key.
 
 `profiles/` holds one Connector Profile per vendor API. It names the tools, says which are reads, and maps arguments to attributes such as `call.amount_cents`. A dot leads into an object: `amount: {minor_units: payment.amount}`. See `internal/policy/profile.go` for the fields. Tenants write their own profiles in the same format.
 

@@ -19,15 +19,15 @@ import (
 	"github.com/authreins/ztg/pkg/contracts"
 )
 
-// starters is a runtime with the starter packs, and stand-ins for the vendors.
+// starters is a runtime with the starter pack, and a stand-in for the vendor.
 type starters struct {
 	*plane
 	c     *customer
 	url   string
 	token string
-	// take returns what the vendors got since the last time.
+	// take returns what the vendor got since the last time.
 	take func() []string
-	// answer sets the status of the vendors' answers.
+	// answer sets the status of the vendor's answers.
 	answer func(int)
 }
 
@@ -42,13 +42,12 @@ func newStarters(t *testing.T, hold time.Duration) *starters {
 		body, _ := io.ReadAll(r.Body)
 		mu.Lock()
 		defer mu.Unlock()
-		user, password, _ := r.BasicAuth()
 		got = append(got, strings.Join([]string{
-			r.Method, r.RequestURI, string(body), r.Header.Get("Authorization"), user, password, r.Header.Get("Apca-Api-Key-Id"), r.Header.Get("Apca-Api-Secret-Key"), r.Header.Get("Idempotency-Key"),
+			r.Method, r.RequestURI, string(body), r.Header.Get("Authorization"), r.Header.Get("Idempotency-Key"),
 		}, "|"))
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
-		_, _ = io.WriteString(w, `{"id":"1","account_sid":"AC0123456789abcdef0123456789abcdef"}`)
+		_, _ = io.WriteString(w, `{"id":"1"}`)
 	}))
 	t.Cleanup(vendor.Close)
 	take := func() []string {
@@ -65,30 +64,25 @@ func newStarters(t *testing.T, hold time.Duration) *starters {
 		t.Fatal(err)
 	}
 	p.publish(c, func(src *policy.Source) {
-		src.Connectors, src.Agents[0].Packs = nil, nil
-		for _, name := range []string{"stripe-api", "alpaca", "twilio"} {
-			text, err := os.ReadFile("../../../packs/profiles/" + name + ".yaml")
-			if err != nil {
-				t.Fatal(err)
-			}
-			offers, err := library.Profiles[name].Offers()
-			if err != nil {
-				t.Fatal(err)
-			}
-			variable := "ZTG_SECRET_" + strings.ToUpper(strings.ReplaceAll(name, "-", "_"))
-			con := contracts.Connector{Slug: name, Kind: contracts.ConnectorOpenAPI, BaseURL: vendor.URL, Secret: contracts.SecretRef{Provider: contracts.SecretLocalEnv, Name: variable}, Profile: string(text)}
-			for _, d := range offers {
-				con.Tools = append(con.Tools, contracts.ApprovedTool{Name: d.Name, SHA256: d.SHA256})
-			}
-			src.Connectors = append(src.Connectors, con)
+		text, err := os.ReadFile("../../../packs/profiles/stripe-api.yaml")
+		if err != nil {
+			t.Fatal(err)
 		}
-		for _, name := range []string{"stripe-safe", "alpaca-defensive", "twilio-anti-fraud"} {
-			src.Agents[0].Packs = append(src.Agents[0].Packs, library.Packs[name])
+		offers, err := library.Profiles["stripe-api"].Offers()
+		if err != nil {
+			t.Fatal(err)
 		}
+		con := contracts.Connector{
+			Slug: "stripe-api", Kind: contracts.ConnectorOpenAPI, BaseURL: vendor.URL, Profile: string(text),
+			Secret: contracts.SecretRef{Provider: contracts.SecretLocalEnv, Name: "ZTG_SECRET_STRIPE_API"},
+		}
+		for _, d := range offers {
+			con.Tools = append(con.Tools, contracts.ApprovedTool{Name: d.Name, SHA256: d.SHA256})
+		}
+		src.Connectors = []contracts.Connector{con}
+		src.Agents[0].Packs = []*policy.Document{library.Packs["stripe-safe"]}
 	})
 	t.Setenv("ZTG_SECRET_STRIPE_API", canary)
-	t.Setenv("ZTG_SECRET_ALPACA", "PK0123456789:canary-alpaca")
-	t.Setenv("ZTG_SECRET_TWILIO", "AC0123456789abcdef0123456789abcdef:canary-twilio")
 
 	cfg := p.config()
 	cfg.hold = hold
@@ -165,8 +159,8 @@ func TestApprovalWhileTheClientLeaves(t *testing.T) {
 	t.Logf("right after the race: %v", seen)
 }
 
-// TestStarterPacksOverHTTP makes the calls of the starter packs as an agent would.
-func TestStarterPacksOverHTTP(t *testing.T) {
+// TestStarterPackOverHTTP makes the calls of the starter pack as an agent would.
+func TestStarterPackOverHTTP(t *testing.T) {
 	s := newStarters(t, 200*time.Millisecond)
 	p, c, take, answer := s.plane, s.c, s.take, s.answer
 	send := func(method, path, body string, header ...string) (int, contracts.DenyStatus, string) {
@@ -181,9 +175,8 @@ func TestStarterPacksOverHTTP(t *testing.T) {
 		}
 	}
 
-	// Stripe: forms, a bearer token, and a key in a header that makes a repetition safe.
 	try("invoices", "GET", "stripe-api/v1/invoices?limit=3", "", 200, "")
-	p.want("sent", take(), []string{"GET|/v1/invoices?limit=3||Bearer " + canary + "|||||"})
+	p.want("sent", take(), []string{"GET|/v1/invoices?limit=3||Bearer " + canary + "|"})
 	const refund = "charge=ch_1&amount=4999&currency=usd&metadata[order]=6"
 	answer(500)
 	try("refund that fails", "POST", "stripe-api/v1/refunds", refund, 500, "")
@@ -214,41 +207,6 @@ func TestStarterPacksOverHTTP(t *testing.T) {
 	try("medium refund, approved", "POST", "stripe-api/v1/refunds", medium, 200, "")
 	p.want("sent after the approval", len(take()), 1)
 	try("medium refund once more", "POST", "stripe-api/v1/refunds", medium, 403, contracts.StatusPendingApproval)
-
-	// Alpaca: JSON, a key in two headers, and an order ID that makes nothing safe.
-	order := func(qty int) string {
-		return fmt.Sprintf(`{"symbol":"AAPL","qty":"%d","side":"buy","type":"limit","time_in_force":"day","limit_price":"10"}`, qty)
-	}
-	take()
-	try("order", "POST", "alpaca/v2/orders", order(1), 200, "")
-	sent = take()
-	if len(sent) != 1 || !strings.HasPrefix(sent[0], `POST|/v2/orders|{"client_order_id":"ztg_res_`) || !strings.HasSuffix(sent[0], "||||PK0123456789|canary-alpaca|") {
-		t.Errorf("an order was sent as %q", sent)
-	}
-	answer(504)
-	try("order that hangs", "POST", "alpaca/v2/orders", order(2), 504, "")
-	answer(200)
-	try("the same order", "POST", "alpaca/v2/orders", order(2), 409, contracts.StatusInDoubtConflict)
-	try("own order ID", "POST", "alpaca/v2/orders", strings.Replace(order(3), "{", `{"client_order_id":"x",`, 1), 403, contracts.StatusPolicyDenied)
-	try("market order", "POST", "alpaca/v2/orders", strings.Replace(order(3), "limit", "market", 1), 403, contracts.StatusPolicyDenied)
-	try("cancel an order", "DELETE", "alpaca/v2/orders/61e69015-8549-4bfd-b9c3-01e75843f47d", "", 200, "")
-	try("cancel all orders", "DELETE", "alpaca/v2/orders", "", 403, contracts.StatusPolicyDenied)
-	p.want("sent", len(take()), 2)
-
-	// Twilio: forms and a user with a password. It repeats the user in every answer.
-	const messages = "twilio/2010-04-01/Accounts/AC0123456789abcdef0123456789abcdef/Messages.json"
-	try("text", "POST", messages, "To=%2B12025550123&From=%2B12025550100&Body=hi", 200, "")
-	sent = take()
-	if len(sent) != 1 || !strings.HasPrefix(sent[0], "POST|/2010-04-01/Accounts/AC0123456789abcdef0123456789abcdef/Messages.json|To=%2B12025550123&From=%2B12025550100&Body=hi|Basic ") || !strings.HasSuffix(sent[0], "|AC0123456789abcdef0123456789abcdef|canary-twilio|||") {
-		t.Errorf("a text was sent as %q", sent)
-	}
-	try("text to Jamaica", "POST", messages, "To=%2B18765550123&From=%2B12025550100&Body=hi", 403, contracts.StatusPolicyDenied)
-	try("two receivers", "POST", messages, "To=%2B12025550123&to=%2B18765550123&Body=hi", 400, contracts.StatusInvalidArguments)
-	p.want("sent", len(take()), 0)
-	// Messages are written by outsiders, so from here on a text needs approval.
-	try("read texts", "GET", messages, "", 200, "")
-	try("text after that", "POST", messages, "To=%2B12025550123&From=%2B12025550100&Body=ho", 403, contracts.StatusPendingApproval)
-	p.want("sent", len(take()), 1)
 
 	p.killSwitch(c, engine.TargetAgent(c.agent), true)
 	p.eventually("the kill-switch arrives", func() bool {
