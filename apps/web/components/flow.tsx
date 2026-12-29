@@ -2,10 +2,10 @@ import { Icon, type IconName } from "@/components/icon";
 import { Mark } from "@/components/logo";
 
 /*
- * The picture on the sign-in page: tools above, agents below, and calls that travel up
- * from the agents through the gate. The card at the right follows three of them, which are allowed, held
- * for a person, or denied. Every part runs on the SVG's own clock, so they stay in step.
- * Someone who prefers less motion gets one still scene.
+ * The picture on the sign-in page: tools above, agents below, and requests that travel up from
+ * an agent to the gate. There each one gets its answer: it goes on to its tool, waits for a person
+ * first, or bounces back. The card at the right follows three of them. Every part runs on the
+ * SVG's own clock, so they stay in step. Someone who prefers less motion gets one still scene.
  */
 
 const seconds = 18;
@@ -24,12 +24,13 @@ const tools: [End, End, End, End] = [
 ];
 const into = (x: number) => `M${x} 752C${x} 596 440 620 440 482`;
 const outOf = (x: number) => `M440 322C440 176 ${x} 214 ${x} 92`;
+const back = (x: number) => `M440 468V482C440 620 ${x} 596 ${x} 752`;
 
 type Tone = "ok" | "wait" | "no";
-type Scene = { from: number; agent: End; title: string; reason: string; verdicts: { at: number; tone: Tone; word: string; foot: string }[]; leaves?: number };
+type Scene = { from: number; agent: End; title: string; reason: string; verdicts: { at: number; tone: Tone; word: string; foot: string }[] };
 
 const scenes: [Scene, Scene, Scene] = [
-  { from: 0, agent: agents[0], title: "Refund $42.00", reason: "Under $50.00, allowed", verdicts: [{ at: 1.7, tone: "ok", word: "Allowed", foot: "Key read, then forgotten" }], leaves: 2.2 },
+  { from: 0, agent: agents[0], title: "Refund $42.00", reason: "Under $50.00, allowed", verdicts: [{ at: 1.7, tone: "ok", word: "Allowed", foot: "Key read, then forgotten" }] },
   {
     from: 6,
     agent: agents[1],
@@ -39,7 +40,6 @@ const scenes: [Scene, Scene, Scene] = [
       { at: 1.7, tone: "wait", word: "Held", foot: "Waiting for Ann" },
       { at: 3.7, tone: "ok", word: "Approved", foot: "Ann said yes, once" },
     ],
-    leaves: 4,
   },
   { from: 12, agent: agents[3], title: "Payout $9,000.00", reason: "Payouts are blocked", verdicts: [{ at: 1.7, tone: "no", word: "Denied", foot: "Nothing was sent" }] },
 ];
@@ -58,44 +58,105 @@ function During({ from, to }: { from: number; to: number }) {
   return <animate attributeName="opacity" dur={`${seconds}s`} repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes={`0;${at(from)};${at(from + 0.3)};${at(to - 0.3)};${at(to)};1`} />;
 }
 
-function Dot({ className, size = 3.5 }: { className: string; size?: number }) {
+/** What the gate says, on the request itself: a tick, a clock or a cross. */
+function Badge({ tone }: { tone: Tone }) {
   return (
-    <g className={className}>
-      <circle r={size * 2.4} opacity=".16" />
-      <circle r={size} />
-    </g>
+    <>
+      <circle r="17" opacity=".16" className={marks[tone]} />
+      <circle r="10" className={marks[tone]} />
+      <path d={signs[tone]} fill="none" strokeWidth="2.25" strokeLinecap="round" strokeLinejoin="round" className="stroke-white" />
+    </>
   );
 }
+const signs: Record<Tone, string> = { ok: "M-4.2 .3-1.3 3.2 4.3-3", wait: "M0-4.5V.3L3 2.2", no: "M-3.3-3.3 3.3 3.3M3.3-3.3-3.3 3.3" };
 
-/** The call that the card is about. */
-function Travel({ path, from, to, className }: { path: string; from: number; to: number; className: string }) {
+/** One stretch of a way, once per round, moving for all of its time or only at first. It starts in the round before, so that the picture is never empty. */
+function Travel({ path, start, takes, moves = takes, reach = 1, children }: { path: string; start: number; takes: number; moves?: number; reach?: number; children: React.ReactNode }) {
   const at = (s: number) => (s / seconds).toFixed(4);
+  const clock = { dur: `${seconds}s`, begin: `${start - seconds}s`, repeatCount: "indefinite" };
   return (
     <g opacity="0">
-      <During from={from} to={to + 0.35} />
-      <g>
-        <animateMotion dur={`${seconds}s`} repeatCount="indefinite" path={path} calcMode="spline" keyPoints="0;0;1;1" keyTimes={`0;${at(from)};${at(to)};1`} keySplines="0 0 1 1;.4 0 .3 1;0 0 1 1" />
-        <Dot className={className} size={5} />
-      </g>
+      <animate attributeName="opacity" {...clock} values="0;1;1;0;0" keyTimes={`0;${at(0.12)};${at(takes)};${at(takes + 0.25)};1`} />
+      <animateMotion {...clock} path={path} calcMode="spline" keyPoints={`0;${reach};${reach}`} keyTimes={`0;${at(moves)};1`} keySplines={reach < 1 ? "0 .6 .4 1;0 0 1 1" : ".35 0 .45 1;0 0 1 1"} />
+      {children}
     </g>
   );
 }
 
-/** Other calls on the same line. Each line has its own pace, so that they never march in step. */
-function Traffic({ path, pace, dots, className }: { path: string; pace: number; dots: number[]; className: string }) {
-  return dots.map((part) => (
-    <g key={part} opacity="0">
-      <animate attributeName="opacity" dur={`${pace}s`} begin={`${-part * pace}s`} repeatCount="indefinite" values="0;.75;.75;0" keyTimes="0;.15;.8;1" />
-      <animateMotion dur={`${pace}s`} begin={`${-part * pace}s`} repeatCount="indefinite" path={path} />
-      <Dot className={className} />
-    </g>
-  ));
+/** A ring that opens where a request arrives, or where it is turned away. */
+function Ring({ x, y, start, tone }: { x: number; y: number; start: number; tone: Tone }) {
+  const clock = { dur: `${seconds}s`, begin: `${start - seconds}s`, repeatCount: "indefinite", keyTimes: `0;${(0.7 / seconds).toFixed(4)};1` };
+  return (
+    <circle cx={x} cy={y} r="8" opacity="0" className={marks[tone]}>
+      <animate attributeName="r" {...clock} values="8;34;34" />
+      <animate attributeName="opacity" {...clock} values=".4;0;0" />
+    </circle>
+  );
 }
-const paces = [
-  { pace: 7, dots: [0.08, 0.42, 0.55] },
-  { pace: 5.5, dots: [0.2, 0.31, 0.74, 0.9] },
-  { pace: 8, dots: [0.12, 0.6, 0.68] },
-  { pace: 6.3, dots: [0.35, 0.82] },
+
+type Asked = { start: number; agent: End; tool: End; answers: { at: number; tone: Tone }[] };
+
+/** The whole way of one request: to the gate, its answers there, and on to the tool or back. */
+function Request({ start, agent, tool, answers }: Asked) {
+  const [answer, later] = answers;
+  if (!answer) return null;
+  const last = later ?? answer;
+  const waits = later && later.at - answer.at;
+  return (
+    <>
+      <Travel path={`${into(agent.x)}V${last.tone === "no" ? 468 : 446}`} start={start} takes={answer.at - 0.1}>
+        <circle r="11" opacity=".16" className="fill-faint" />
+        <circle r="4.5" className="fill-faint" />
+      </Travel>
+      {waits && (
+        <Travel path="M440 456 488 456" start={start + answer.at} takes={waits} moves={0.5}>
+          <Badge tone={answer.tone} />
+        </Travel>
+      )}
+      {last.tone === "no" ? (
+        <>
+          <Ring x={440} y={468} start={start + last.at} tone="no" />
+          <Travel path={back(agent.x)} start={start + last.at} takes={1.7} reach={0.42}>
+            <Badge tone="no" />
+          </Travel>
+        </>
+      ) : (
+        <>
+          <Travel path={`${waits ? "M488 456 " : "M"}440 420V322${outOf(tool.x).slice("M440 322".length)}`} start={start + last.at} takes={2}>
+            <Badge tone="ok" />
+          </Travel>
+          <Ring x={tool.x} y={92} start={start + last.at + 2} tone="ok" />
+        </>
+      )}
+    </>
+  );
+}
+
+/** The other requests of a round. Uneven gaps and mixed ends, so that it looks like real traffic. */
+const others: [start: number, agent: number, tool: number, tone: Tone][] = [
+  [0.4, 2, 1, "ok"],
+  [1.2, 3, 2, "no"],
+  [2, 1, 3, "ok"],
+  [2.7, 2, 2, "ok"],
+  [3.6, 0, 1, "ok"],
+  [4.4, 3, 3, "ok"],
+  [6.1, 2, 2, "no"],
+  [7, 3, 1, "ok"],
+  [7.8, 0, 0, "ok"],
+  [8.7, 2, 3, "ok"],
+  [9.5, 1, 1, "no"],
+  [10.3, 0, 2, "ok"],
+  [12.1, 2, 1, "ok"],
+  [13, 1, 3, "ok"],
+  [13.8, 0, 2, "no"],
+  [14.6, 2, 0, "ok"],
+  [15.5, 3, 3, "ok"],
+  [16.3, 1, 1, "ok"],
+];
+const early = 0.8; // so that the request is on its way before its card appears
+const requests: Asked[] = [
+  ...scenes.map(({ from, agent, verdicts }) => ({ start: from - early, agent, tool: tools[0], answers: verdicts.map(({ at, tone }) => ({ at: at + early, tone })) })),
+  ...others.map(([start, agent, tool, tone]) => ({ start, agent: agents[agent]!, tool: tools[tool]!, answers: [{ at: 2.5, tone }] })),
 ];
 
 function Ends({ items, y }: { items: End[]; y: number }) {
@@ -183,24 +244,25 @@ export function Flow({ className = "" }: { className?: string }) {
           <path key={x} d={outOf(x)} className="stroke-primary/20" />
         ))}
       </g>
+      <g className="motion-reduce:hidden">
+        {requests.map((request) => (
+          <Request key={request.start} {...request} />
+        ))}
+      </g>
+      <g className="hidden motion-reduce:block">
+        <g transform={`translate(${(440 + tools[0].x) / 2} 198)`}>
+          <Badge tone="ok" />
+        </g>
+        <g transform="translate(488 456)">
+          <Badge tone="wait" />
+        </g>
+        <g transform={`translate(${(440 + agents[3].x) / 2} 610)`}>
+          <Badge tone="no" />
+        </g>
+      </g>
       <svg x="394" y="353" width="92" height="92" className="text-primary">
         <Mark className="size-full" />
       </svg>
-
-      <g className="motion-reduce:hidden">
-        {paces.map(({ pace, dots }, i) => (
-          <g key={pace}>
-            <Traffic path={into(agents[i]!.x)} pace={pace} dots={dots} className="fill-faint" />
-            <Traffic path={outOf(tools[3 - i]!.x)} pace={pace} dots={dots} className="fill-primary" />
-          </g>
-        ))}
-        {scenes.map(({ from, agent, verdicts, leaves }) => (
-          <g key={from}>
-            <Travel path={into(agent.x)} from={from + 0.05} to={from + 1.2} className={marks[verdicts[0]!.tone]} />
-            {leaves && <Travel path={outOf(tools[0].x)} from={from + leaves} to={from + leaves + 1.3} className={marks.ok} />}
-          </g>
-        ))}
-      </g>
 
       <Ends items={tools} y={36} />
       <Ends items={agents} y={752} />
