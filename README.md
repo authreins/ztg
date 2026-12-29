@@ -10,6 +10,10 @@ ZTG (Zero-Trust Gateway) is an Apache-2.0 proxy that sits between AI agents (Cla
 
 **Status:** early development. The path below works end-to-end: Claude Code makes refunds through Stripe's MCP server, you approve larger ones in the console, and real keys stay out of the agent and database. Single-host Docker Compose setup so far.
 
+## How ZTG Works
+
+![AuthReins ZTG — Split-Plane Architecture](docs/images/architecture.jpg)
+
 ## Starter Packs
 
 | Pack | Status | Connector(s) | What it enforces |

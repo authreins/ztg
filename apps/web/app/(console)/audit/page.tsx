@@ -5,7 +5,7 @@ import { Select } from "@/components/field";
 import { Icon } from "@/components/icon";
 import { Time } from "@/components/time";
 import { Arguments, Card, Empty, Outcome, PageHead, Pill, Rows } from "@/components/ui";
-import { callTitle, outcome } from "@/lib/calls";
+import { callTitle, newestAuditHref, outcome } from "@/lib/calls";
 import { load, requireUser } from "@/lib/session";
 import type { Agent, AuditRow } from "@/lib/types";
 import { Verify } from "./verify";
@@ -94,7 +94,7 @@ export default async function AuditPage({ searchParams }: Props) {
         </Card>
       )}
       <div className="flex gap-2.5">
-        {query.has("before") && <LinkButton href="/audit">Newest</LinkButton>}
+        {query.has("before") && <LinkButton href={newestAuditHref(query)}>Newest</LinkButton>}
         {next_before && <LinkButton href={`/audit?${older}`}>Older</LinkButton>}
       </div>
     </>

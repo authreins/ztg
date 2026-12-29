@@ -6,7 +6,7 @@ import { CallFacts } from "@/components/call-facts";
 import { Icon } from "@/components/icon";
 import { Time } from "@/components/time";
 import { Arguments, Outcome, PageHead, Pill, Way, Window } from "@/components/ui";
-import { groupCalls, liveTitle, outcome, type LiveCall, type Tone } from "@/lib/calls";
+import { groupCalls, liveTitle, outcome, parseAuditEvent, type LiveCall, type Tone } from "@/lib/calls";
 import type { AuditRow } from "@/lib/types";
 
 const keep = 500;
@@ -47,8 +47,8 @@ function useLive(first: AuditRow[]) {
         wait = Math.min(wait * 2, 30_000);
       };
       source.addEventListener("audit", (event) => {
-        const row = JSON.parse((event as MessageEvent<string>).data) as AuditRow;
-        if (row.seq <= last.current) return;
+        const row = parseAuditEvent((event as MessageEvent<string>).data);
+        if (!row || row.seq <= last.current) return;
         last.current = row.seq;
         setRows((old) => [row, ...old].slice(0, keep));
       });

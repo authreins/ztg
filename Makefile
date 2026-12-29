@@ -20,7 +20,7 @@ check-unit: vet lint boundaries sqlc-check
 
 # Run this as well when apps/web changes.
 check-web:
-	cd apps/web && npm ci --no-fund && npm run lint && npm run typecheck && npm run build
+	cd apps/web && npm ci --no-fund && npm test && npm run lint && npm run typecheck && npm run build
 
 vet:
 	go vet ./...

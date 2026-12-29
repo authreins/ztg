@@ -16,9 +16,11 @@ type Preset = keyof typeof presets | "other";
 export function ConnectorForm({ connector, taken, profiles, externalID }: { connector?: Connector; taken: string[]; profiles: string[]; externalID: string }) {
   const router = useRouter();
   const [preset, setPreset] = useState<Preset>(connector ? "other" : !taken.includes("stripe") ? "stripe" : !taken.includes("stripe-api") ? "stripe-api" : "other");
+  const isExistingSandbox = connector?.secret.provider === "mock_sandbox";
+  const [keepSandbox, setKeepSandbox] = useState(isExistingSandbox);
   const [provider, setProvider] = useState<VaultName>(connector && connector.secret.provider !== "mock_sandbox" ? connector.secret.provider : "aws_secrets_manager");
   const vault = vaults[provider];
-  const [secret, setSecret] = useState(connector?.secret.name ?? "");
+  const [secret, setSecret] = useState(connector?.secret.provider === "mock_sandbox" ? "" : (connector?.secret.name ?? ""));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ApiError | null>(null);
   const [created, setCreated] = useState("");
@@ -27,7 +29,7 @@ export function ConnectorForm({ connector, taken, profiles, externalID }: { conn
     event.preventDefault();
     const form = new FormData(event.currentTarget);
     const text = (name: string) => String(form.get(name) ?? "").trim();
-    if (!vault.isName.test(secret.trim())) {
+    if (!keepSandbox && !vault.isName.test(secret.trim())) {
       setSecret("");
       setError({ code: "PASTED_KEY", message: vault.notName });
       document.getElementById("secret")?.focus();
@@ -35,10 +37,13 @@ export function ConnectorForm({ connector, taken, profiles, externalID }: { conn
     }
     const known = preset === "other" ? null : presets[preset];
     const slug = connector?.slug ?? (preset === "other" ? text("slug") : preset);
+    const secretPayload = keepSandbox
+      ? { provider: "mock_sandbox" as const, name: connector?.secret.name ?? "", settings: connector?.secret.settings ?? {} }
+      : { provider, name: secret.trim(), settings: Object.fromEntries(vault.settings.map((s) => [s.key, text(s.key)])) };
     const fields = {
       base_url: known?.base_url ?? text("base_url"),
       profile: known?.profile ?? text("profile"),
-      secret: { provider, name: secret.trim(), settings: Object.fromEntries(vault.settings.map((s) => [s.key, text(s.key)])) },
+      secret: secretPayload,
     };
     setBusy(true);
     setError(null);
@@ -100,33 +105,56 @@ export function ConnectorForm({ connector, taken, profiles, externalID }: { conn
       )}
       <Part title="Key" text="ZTG stores only where the key is, never the key.">
         <Choices legend="Where is the key?">
+          {isExistingSandbox && (
+            <Pick
+              name="provider"
+              label="Sandbox key (current)"
+              hint="Keep the built-in mock sandbox credential for this connector"
+              checked={keepSandbox}
+              onChange={() => setKeepSandbox(true)}
+            />
+          )}
           {vaultNames.map((v) => (
-            <Pick key={v} name="provider" label={vaults[v].label} hint={vaults[v].hint} checked={provider === v} onChange={() => setProvider(v)} />
+            <Pick
+              key={v}
+              name="provider"
+              label={vaults[v].label}
+              hint={vaults[v].hint}
+              checked={!keepSandbox && provider === v}
+              onChange={() => {
+                setKeepSandbox(false);
+                setProvider(v);
+              }}
+            />
           ))}
         </Choices>
-        <Field
-          name="secret"
-          {...vault.name}
-          aria-invalid={error?.code === "PASTED_KEY"}
-          value={secret}
-          onChange={(event) => setSecret(event.target.value)}
-          autoComplete="off"
-          spellCheck={false}
-          className="font-mono"
-        />
-        {vault.settings.map(({ key, ...field }) => (
-          <Field key={provider + key} name={key} {...field} defaultValue={provider === connector?.secret.provider ? connector.secret.settings?.[key] : undefined} autoComplete="off" spellCheck={false} className="font-mono" />
-        ))}
-        {provider === "aws_secrets_manager" && (
-          <details className="rounded-2xl bg-canvas px-4.5 py-3.5">
-            <summary className="cursor-pointer font-medium">How to set up the role in AWS</summary>
-            <div className="mt-3 flex flex-col gap-3 text-muted-foreground">
-              <p>Create a role with this trust policy. The external ID belongs to your gateway, and makes AWS refuse everybody else.</p>
-              <Code>{trustPolicy(externalID)}</Code>
-              <p>Then give the role this permission, for this one secret:</p>
-              <Code>{permission(secret)}</Code>
-            </div>
-          </details>
+        {!keepSandbox && (
+          <>
+            <Field
+              name="secret"
+              {...vault.name}
+              aria-invalid={error?.code === "PASTED_KEY"}
+              value={secret}
+              onChange={(event) => setSecret(event.target.value)}
+              autoComplete="off"
+              spellCheck={false}
+              className="font-mono"
+            />
+            {vault.settings.map(({ key, ...field }) => (
+              <Field key={provider + key} name={key} {...field} defaultValue={provider === connector?.secret.provider ? connector.secret.settings?.[key] : undefined} autoComplete="off" spellCheck={false} className="font-mono" />
+            ))}
+            {provider === "aws_secrets_manager" && (
+              <details className="rounded-2xl bg-canvas px-4.5 py-3.5">
+                <summary className="cursor-pointer font-medium">How to set up the role in AWS</summary>
+                <div className="mt-3 flex flex-col gap-3 text-muted-foreground">
+                  <p>Create a role with this trust policy. The external ID belongs to your gateway, and makes AWS refuse everybody else.</p>
+                  <Code>{trustPolicy(externalID)}</Code>
+                  <p>Then give the role this permission, for this one secret:</p>
+                  <Code>{permission(secret)}</Code>
+                </div>
+              </details>
+            )}
+          </>
         )}
       </Part>
       <Problem error={error} />

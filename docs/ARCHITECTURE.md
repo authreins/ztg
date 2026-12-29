@@ -55,6 +55,9 @@ Rather than forcing users through multi-table IAM role hierarchies, ZTG models a
    * **Deterministic Plain-English Summary:** Rendered directly from the compiled rule AST (zero LLM involved) to display an exact, hallucination-free *"Effective Surface"* preview on every Agent page.
 
 ### Evaluation Precedence & Graceful Denials
+
+![AuthReins ZTG — Per-Call Decision Pipeline](images/decision-pipeline.jpg)
+
 Strict Chain of Responsibility order:
 `KillSwitch -> Explicit DENY (Org / Pack / Agent) -> REQUIRE_APPROVAL or ALLOW match (neither = Default DENY) -> Atomic Quota -> HITL Gate (REQUIRE_APPROVAL only) -> Execute`
 
@@ -113,18 +116,7 @@ Any newly discovered upstream MCP tool not yet approved in `ztg.lock.json` is au
 
 ## 5. Split-Plane Architecture & Distributed Event Flows
 
-```text
-[MCP / HTTP Agent] --(Ed25519 JWT)--> [ztg-runtime :8443 (1..N)] --(Live Vault Key)--> [Upstream MCP / API]
-                                                |      ^
-                        (Lua Quotas, Taint,     |      | (XREAD Policy/KillSwitch,
-                         HITL, Audit & Live)    |      |  30s Anti-Entropy Poll)
-                                                v      |
-                                         [Redis 8 Coordination Bus]
-                                                ^      |
-                           (Outbox Relay Lua,   |      | (XREADGROUP Audit Worker,
-                            HITL Wakeup)        |      v  Runtime Heartbeats)
-[Next.js Console :3000] --(REST/SSE)--> [ztg-control :8080] <--> [PostgreSQL 18 (RLS + Outbox + Audit)]
-```
+![AuthReins ZTG — Split-Plane Architecture](images/architecture.jpg)
 
 ### 5.1 Policy & Kill-Switch Invalidation (Zero DB on Hot Path)
 1. **ACID Outbox:** `ztg-control` increments `tenant_policy_state.active_version` (`SELECT ... FOR UPDATE`), compiles and signs the Ed25519 `PolicyBundle` (including lease TTL), and inserts into `policy_versions` (or `revocations`) + `outbox_events` in one Postgres transaction.

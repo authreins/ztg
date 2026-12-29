@@ -67,3 +67,24 @@ export function liveTitle({ rows }: LiveCall): string {
   const { event } = rows.find((r) => r.event.reservation?.amount_cents !== undefined) ?? rows[0];
   return callTitle({ ...event, amount_cents: event.reservation?.amount_cents, currency: event.reservation?.currency });
 }
+
+/** Parses one SSE audit event payload without throwing on malformed input. */
+export function parseAuditEvent(raw: string): AuditRow | null {
+  try {
+    const value = JSON.parse(raw) as Partial<AuditRow> | null;
+    if (!value || typeof value !== "object" || typeof value.seq !== "number" || !value.event || typeof value.event !== "object") {
+      return null;
+    }
+    return value as AuditRow;
+  } catch {
+    return null;
+  }
+}
+
+/** Builds the /audit link for "Newest" while preserving active agent/decision filters. */
+export function newestAuditHref(current: URLSearchParams): string {
+  const next = new URLSearchParams(current);
+  next.delete("before");
+  const qs = next.toString();
+  return qs ? `/audit?${qs}` : "/audit";
+}

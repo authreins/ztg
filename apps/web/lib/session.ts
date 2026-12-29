@@ -1,6 +1,7 @@
 import { headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
 import { cache } from "react";
+import { readSetupRequired } from "@/lib/api";
 import { controlURL } from "@/lib/control-url";
 import type { Role, User } from "@/lib/types";
 
@@ -16,9 +17,9 @@ export async function requireUser(): Promise<User> {
   return (await sessionUser()) ?? redirect("/signin");
 }
 
-/** Whether the first admin is still missing. */
+/** Whether the first admin is still missing. Returns false when local setup is not mounted (external AuthProvider). */
 export async function needsSetup(): Promise<boolean> {
-  return (await read<{ required: boolean }>(await get("/api/v1/auth/setup"))).required;
+  return readSetupRequired(await get("/api/v1/auth/setup"));
 }
 
 /** Reads from the API as the signed-in user. One page asks for the same path only once. */

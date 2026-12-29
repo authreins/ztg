@@ -5,8 +5,8 @@ import { Button } from "@/components/button";
 import { Dialog } from "@/components/dialog";
 import { Icon } from "@/components/icon";
 import { Countdown, useSecondsLeft } from "@/components/time";
-import { Note } from "@/components/ui";
-import type { Result } from "@/lib/api";
+import { Note, Problem } from "@/components/ui";
+import type { ApiError, Result } from "@/lib/api";
 import type { Tone } from "@/lib/calls";
 import { useSend } from "@/lib/use-send";
 
@@ -28,10 +28,11 @@ export function Answers({ children }: { children: React.ReactNode }) {
 function useAnswer(title: string) {
   const say = use(Say);
   const { run, busy } = useSend();
-  const answer = async (path: string, body: unknown, done: string, tone: Tone = "ok") => {
+  const answer = async (path: string, body: unknown, done: string, tone: Tone = "ok", announceError = true): Promise<Result<null>> => {
     const result: Result<null> = await run("POST", path, body);
     if (result.ok) say(`${title}: ${done}`, tone);
-    else say(`${title}: your answer was not saved. ${result.error.message}`, "no");
+    else if (announceError) say(`${title}: your answer was not saved. ${result.error.message}`, "no");
+    return result;
   };
   return { answer, busy };
 }
@@ -79,6 +80,7 @@ function Clock({ left, total }: { left: number; total: number }) {
 
 export function Settle({ id, title }: { id: string; title: string }) {
   const { answer, busy } = useAnswer(title);
+  const [dialogError, setDialogError] = useState<ApiError | null>(null);
   const path = `calls-in-doubt/${id}/reconcile`;
   return (
     <div className="flex flex-wrap gap-2.5">
@@ -89,10 +91,28 @@ export function Settle({ id, title }: { id: string; title: string }) {
         {(close) => (
           <>
             <p className="text-muted-foreground">After this, the amount no longer counts and the agent may make the same call again. If the first one did go through, it would happen twice.</p>
+            <Problem error={dialogError} before="Your answer was not saved." />
             <div className="flex justify-end gap-2.5">
-              <Button onClick={close}>Cancel</Button>
-              <Button look="primary" disabled={busy} onClick={() => answer(path, { happened: false }, "settled as never happened. The agent may try again.")}>
-                It never happened
+              <Button
+                disabled={busy}
+                onClick={() => {
+                  setDialogError(null);
+                  close();
+                }}
+              >
+                Cancel
+              </Button>
+              <Button
+                look="primary"
+                disabled={busy}
+                onClick={async () => {
+                  setDialogError(null);
+                  const result = await answer(path, { happened: false }, "settled as never happened. The agent may try again.", "ok", false);
+                  if (!result.ok) setDialogError(result.error);
+                  else close();
+                }}
+              >
+                {busy ? "Saving…" : "It never happened"}
               </Button>
             </div>
           </>

@@ -82,25 +82,34 @@ export function Editor({ pack, start, latest, admin }: { pack?: Pack; start: str
 
 function DeletePack({ name }: { name: string }) {
   const router = useRouter();
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ApiError | null>(null);
   return (
-    <Dialog open="Delete the pack" title={`Delete ${name}?`} look="danger">
+    <Dialog open="Delete the pack" title={`Delete ${name}?`} look="danger" disabled={busy}>
       {(close) => (
         <>
           <p className="text-muted-foreground">No agent uses it. Its rules can’t be brought back.</p>
           <Problem error={error} />
           <div className="flex justify-end gap-2.5">
-            <Button onClick={close}>Cancel</Button>
+            <Button disabled={busy} onClick={close}>
+              Cancel
+            </Button>
             <Button
               look="danger"
+              disabled={busy}
               onClick={async () => {
+                setBusy(true);
+                setError(null);
                 const result = await send("DELETE", `packs/${name}`);
-                if (!result.ok) return setError(result.error);
+                if (!result.ok) {
+                  setBusy(false);
+                  return setError(result.error);
+                }
                 router.push("/policies");
                 router.refresh();
               }}
             >
-              Delete
+              {busy ? "Deleting…" : "Delete"}
             </Button>
           </div>
         </>
