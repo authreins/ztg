@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -372,6 +373,9 @@ func ReadPolicyVersion(ctx context.Context, id contracts.TenantID, q *sqlcgen.Qu
 	return contracts.SignedBundle{Payload: r.Payload, Signature: r.Signature}, err
 }
 
+// ByCLI is the creator of a token that was made on the server, without a console user.
+const ByCLI = "ztg-ctl"
+
 // AgentToken is what is known about a token that was minted.
 type AgentToken struct {
 	ID      contracts.TokenID `json:"id"`
@@ -386,7 +390,8 @@ type AgentToken struct {
 	Revoked     bool      `json:"revoked"`
 }
 
-// AddAgentToken records a token before anyone gets it, so that it can always be revoked.
+// AddAgentToken records a token before anyone gets it, so that it can always be revoked. by is
+// zero for ztg-ctl.
 func (s *Store) AddAgentToken(ctx context.Context, agent contracts.AgentID, by contracts.UserID, t AgentToken) error {
 	trigger, err := t.Trigger.MarshalText()
 	if err != nil {
@@ -415,7 +420,7 @@ func (s *Store) AgentTokens(ctx context.Context, agent contracts.AgentID) ([]Age
 		for _, r := range rows {
 			t := AgentToken{
 				ID: r.ID, Name: r.Name, HumanSub: value(r.HumanSub), HumanGroups: r.HumanGroups,
-				CreatedBy: r.CreatedBy, CreatedAt: r.CreatedAt, ExpiresAt: r.ExpiresAt, Revoked: r.Revoked,
+				CreatedBy: cmp.Or(r.CreatedBy, ByCLI), CreatedAt: r.CreatedAt, ExpiresAt: r.ExpiresAt, Revoked: r.Revoked,
 			}
 			if err := t.Trigger.UnmarshalText([]byte(r.Trigger)); err != nil {
 				return err

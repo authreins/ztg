@@ -1,6 +1,7 @@
 package control
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 
@@ -54,19 +55,26 @@ type limit struct {
 // simulate says what would happen to a call, without making it. It evaluates the rules just
 // as a runtime does, but ignores kill-switches and what the quotas have used up already.
 func (a *App) simulate(r *request) (any, error) {
-	in, err := decode[struct {
-		Agent     string            `json:"agent"`
-		Connector string            `json:"connector"`
-		Tool      string            `json:"tool"`
-		Args      json.RawMessage   `json:"args"`
-		Trigger   contracts.Trigger `json:"trigger"`
-		// Groups are those of the person behind a shared bot.
-		Groups  []string `json:"groups"`
-		Tainted bool     `json:"tainted"`
-	}](r)
+	in, err := decode[SimulatedCall](r)
 	if err != nil {
 		return nil, err
 	}
+	return a.simulateCall(r.Context(), r.tenant, in)
+}
+
+// SimulatedCall is a call to try out.
+type SimulatedCall struct {
+	Agent     string            `json:"agent"`
+	Connector string            `json:"connector"`
+	Tool      string            `json:"tool"`
+	Args      json.RawMessage   `json:"args"`
+	Trigger   contracts.Trigger `json:"trigger"`
+	// Groups are those of the person behind a shared bot.
+	Groups  []string `json:"groups"`
+	Tainted bool     `json:"tainted"`
+}
+
+func (a *App) simulateCall(ctx context.Context, id contracts.TenantID, in SimulatedCall) (any, error) {
 	switch {
 	case !policy.ValidSlug(in.Agent):
 		return nil, invalid("agent must be the slug of an agent.")
@@ -84,14 +92,14 @@ func (a *App) simulate(r *request) (any, error) {
 	if err != nil {
 		return nil, invalid("args must be a JSON object, with whole numbers of at most 64 bits.")
 	}
-	agent, err := a.store.Agent(r.Context(), in.Agent)
+	agent, err := a.store.Agent(ctx, in.Agent)
 	if err != nil {
 		return nil, err
 	}
 	if len(in.Groups) > 0 && agent.CallerMode != contracts.CallerSharedBot {
 		return nil, invalid("Only a shared bot acts for other people.")
 	}
-	p, err := a.policies(r)
+	p, err := a.policies(ctx, id)
 	if err != nil {
 		return nil, err
 	}

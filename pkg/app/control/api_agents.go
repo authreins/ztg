@@ -2,10 +2,12 @@ package control
 
 import (
 	"cmp"
+	"context"
 	"strings"
 	"time"
 
 	"github.com/authreins/ztg/internal/auth"
+	"github.com/authreins/ztg/internal/auth/login"
 	"github.com/authreins/ztg/internal/engine"
 	"github.com/authreins/ztg/internal/policy"
 	"github.com/authreins/ztg/internal/store/postgres"
@@ -141,60 +143,82 @@ func (a *App) listTokens(r *request) (any, error) {
 
 // mintToken answers with the token, which is not kept and cannot be shown again.
 func (a *App) mintToken(r *request) (any, error) {
-	in, err := decode[struct {
-		Name    string            `json:"name"`
-		Trigger contracts.Trigger `json:"trigger"`
-		// TTL is in seconds. Zero means the default.
-		TTL   int32       `json:"ttl_seconds"`
-		Human *auth.Human `json:"human"`
-	}](r)
+	in, err := decode[TokenRequest](r)
 	if err != nil {
 		return nil, err
 	}
-	agent, err := a.store.Agent(r.Context(), r.PathValue("agent"))
+	t, err := a.newToken(r.Context(), r.tenant, r.PathValue("agent"), in, r.user)
 	if err != nil {
 		return nil, err
+	}
+	return created{t}, nil
+}
+
+// TokenRequest describes a new agent token.
+type TokenRequest struct {
+	Name    string            `json:"name"`
+	Trigger contracts.Trigger `json:"trigger"`
+	// TTL is in seconds. Zero means the default.
+	TTL int32 `json:"ttl_seconds"`
+	// Human is the person behind a shared bot.
+	Human *Human `json:"human"`
+}
+
+// Human is somebody for whom a shared bot acts.
+type Human = auth.Human
+
+type mintedToken struct {
+	postgres.AgentToken
+	Token string `json:"token"`
+}
+
+// newToken makes a token and records who made it. Without a user, that is ztg-ctl.
+func (a *App) newToken(ctx context.Context, id contracts.TenantID, slug string, in TokenRequest, by login.User) (none mintedToken, err error) {
+	agent, err := a.store.Agent(ctx, slug)
+	if err != nil {
+		return none, err
 	}
 	in.Name = strings.TrimSpace(in.Name)
 	if err := checkText("name", in.Name, maxName); err != nil {
-		return nil, err
+		return none, err
 	}
 	if in.Human != nil {
 		for _, s := range append([]string{in.Human.Sub}, in.Human.Groups...) {
 			if err := checkText("person or group", s, maxHuman); err != nil {
-				return nil, err
+				return none, err
 			}
 		}
 	}
 	switch {
 	case in.Trigger == 0:
-		return nil, invalid("trigger is required: interactive, cron or webhook.")
+		return none, invalid("trigger is required: interactive, cron or webhook.")
 	case in.Human != nil && agent.CallerMode != contracts.CallerSharedBot:
-		return nil, invalid("Only a shared bot acts for other people.")
+		return none, invalid("Only a shared bot acts for other people.")
 	}
 	now := time.Now()
-	token, id, err := auth.Mint(a.keys.JWT, auth.Grant{
-		Tenant: r.tenant, Agent: agent.ID, Subject: r.user.ID.String(), Human: in.Human, Trigger: in.Trigger,
+	subject := postgres.ByCLI
+	if !by.ID.IsZero() {
+		subject = by.ID.String()
+	}
+	token, tokenID, err := auth.Mint(a.keys.JWT, auth.Grant{
+		Tenant: id, Agent: agent.ID, Subject: subject, Human: in.Human, Trigger: in.Trigger,
 		TTL: time.Duration(in.TTL) * time.Second, MaxTTL: time.Duration(agent.MaxTokenTTL) * time.Second,
 	}, now)
 	if err != nil {
-		return nil, invalid("%s", err)
+		return none, invalid("%s", err)
 	}
 	d, err := auth.Verify(a.keys.JWT.Public(), token, now, func(contracts.TenantID) (contracts.AgentID, error) { return agent.ID, nil })
 	if err != nil {
-		return nil, err
+		return none, err
 	}
-	t := postgres.AgentToken{ID: id, Name: in.Name, Trigger: in.Trigger, CreatedBy: r.user.Email, CreatedAt: now.UTC(), ExpiresAt: d.ExpiresAt.UTC()}
+	t := postgres.AgentToken{ID: tokenID, Name: in.Name, Trigger: in.Trigger, CreatedBy: cmp.Or(by.Email, postgres.ByCLI), CreatedAt: now.UTC(), ExpiresAt: d.ExpiresAt.UTC()}
 	if in.Human != nil {
 		t.HumanSub, t.HumanGroups = in.Human.Sub, in.Human.Groups
 	}
-	if err := a.store.AddAgentToken(r.Context(), agent.ID, r.user.ID, t); err != nil {
-		return nil, err
+	if err := a.store.AddAgentToken(ctx, agent.ID, by.ID, t); err != nil {
+		return none, err
 	}
-	return created{struct {
-		postgres.AgentToken
-		Token string `json:"token"`
-	}{t, token}}, nil
+	return mintedToken{t, token}, nil
 }
 
 func (a *App) revokeToken(r *request) (any, error) {

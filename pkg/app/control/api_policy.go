@@ -1,6 +1,7 @@
 package control
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -205,7 +206,7 @@ func (a *App) showPolicy(r *request) (any, error) {
 		Connectors  []connectorView `json:"connectors"`
 	}{Changed: true, Agents: []agentView{}, Connectors: []connectorView{}}
 
-	p, err := a.policies(r)
+	p, err := a.policies(r.Context(), r.tenant)
 	if err != nil {
 		return nil, err
 	}
@@ -247,22 +248,22 @@ type policies struct {
 	problem          string
 }
 
-func (a *App) policies(r *request) (p policies, err error) {
-	versions, err := a.store.PolicyVersions(r.Context())
+func (a *App) policies(ctx context.Context, id contracts.TenantID) (p policies, err error) {
+	versions, err := a.store.PolicyVersions(ctx)
 	if err != nil {
 		return p, err
 	}
 	next := int64(1)
 	if len(versions) > 0 {
 		p.active, next = &versions[0], versions[0].Version+1
-		p.activeBundle, p.published, err = a.openVersion(r, versions[0].Version)
+		p.activeBundle, p.published, err = a.openVersion(ctx, id, versions[0].Version)
 		if problem, ok := errors.AsType[*httpjson.Problem](err); ok {
 			p.problem = problem.Message
 		} else if err != nil {
 			return p, err
 		}
 	}
-	src, err := a.store.Draft(r.Context(), a.library.ProfileSources)
+	src, err := a.store.Draft(ctx, a.library.ProfileSources)
 	if err == nil {
 		p.draftBundle, err = buildDraft(src, next)
 	}
@@ -295,12 +296,12 @@ func published(c *policy.Compiled, slug string) *contracts.Connector {
 }
 
 // openVersion reads and verifies a published version.
-func (a *App) openVersion(r *request, version int64) (contracts.PolicyBundle, *policy.Compiled, error) {
-	s, err := a.store.PolicyVersion(r.Context(), version)
+func (a *App) openVersion(ctx context.Context, id contracts.TenantID, version int64) (contracts.PolicyBundle, *policy.Compiled, error) {
+	s, err := a.store.PolicyVersion(ctx, version)
 	if err != nil {
 		return contracts.PolicyBundle{}, nil, err
 	}
-	b, err := a.openBundle(s, r.tenant)
+	b, err := a.openBundle(s, id)
 	if err != nil {
 		return b, nil, err
 	}
@@ -418,7 +419,7 @@ func (a *App) showVersion(r *request) (any, error) {
 	if err != nil {
 		return nil, postgres.ErrNotFound
 	}
-	b, c, err := a.openVersion(r, version)
+	b, c, err := a.openVersion(r.Context(), r.tenant, version)
 	if err != nil {
 		return nil, err
 	}

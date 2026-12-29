@@ -2,6 +2,8 @@ package control
 
 import (
 	"context"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -221,6 +223,56 @@ func PublicKeys(masterKey string) (string, error) {
 	}
 	keys, err := auth.DeriveKeys(master)
 	return keys.Public().String(), err
+}
+
+// MintToken makes a token for an agent of the local login's tenant. The token is not kept.
+func MintToken(ctx context.Context, cfg Config, agent string, in TokenRequest) (token string, expires time.Time, err error) {
+	err = onServer(ctx, cfg, func(ctx context.Context, a *App, id contracts.TenantID) error {
+		t, err := a.newToken(ctx, id, agent, in, login.User{})
+		token, expires = t.Token, t.ExpiresAt
+		return err
+	})
+	return token, expires, err
+}
+
+// Simulate returns the same JSON as the API's policy/simulate, for the local login's tenant.
+func Simulate(ctx context.Context, cfg Config, in SimulatedCall) (answer []byte, err error) {
+	err = onServer(ctx, cfg, func(ctx context.Context, a *App, id contracts.TenantID) error {
+		v, err := a.simulateCall(ctx, id, in)
+		if err == nil {
+			answer, err = json.Marshal(v, jsontext.WithIndent("  "))
+		}
+		return err
+	})
+	return answer, err
+}
+
+// onServer lets a command on the server use what needs only Postgres and the keys.
+func onServer(ctx context.Context, cfg Config, do func(context.Context, *App, contracts.TenantID) error) error {
+	a := &App{cfg: cfg}
+	var err error
+	if a.keys, err = auth.DeriveKeys(cfg.MasterKey); err != nil {
+		return err
+	}
+	if a.library, err = packs.Load(); err != nil {
+		return err
+	}
+	if a.store, err = openStore(ctx, cfg); err != nil {
+		return err
+	}
+	defer a.Close()
+	t, err := a.store.LookupTenant(ctx, defaultSlug)
+	if errors.Is(err, postgres.ErrTenantNotFound) {
+		return errors.New("there is no tenant yet: start ztg-control first")
+	}
+	if err != nil {
+		return err
+	}
+	err = do(tenant.NewContext(ctx, t.ID), a, t.ID)
+	if p, ok := errors.AsType[*httpjson.Problem](err); ok {
+		return errors.New(p.Message) // the code is for programs
+	}
+	return err
 }
 
 // ResetPassword gives a user of the local login a new random password and returns it. It
