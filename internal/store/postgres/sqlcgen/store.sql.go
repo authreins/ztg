@@ -32,7 +32,7 @@ func (q *Queries) CloseTicket(ctx context.Context, arg CloseTicketParams) error 
 const decideTicket = `-- name: DecideTicket :one
 UPDATE hitl_tickets SET status = $3, decided_by = $4, decided_at = now()
 WHERE tenant_id = $1 AND id = $2 AND status = 'PENDING' AND expires_at > now()
-RETURNING agent_id, connector, tool_name, args_sha256, reservation_id, expires_at
+RETURNING agent_id, connector, tool_name, args_sha256, reservation_id, expires_at, event_id
 `
 
 type DecideTicketParams struct {
@@ -49,6 +49,7 @@ type DecideTicketRow struct {
 	ArgsSha256    string
 	ReservationID contracts.ReservationID
 	ExpiresAt     time.Time
+	EventID       contracts.AuditID
 }
 
 func (q *Queries) DecideTicket(ctx context.Context, arg DecideTicketParams) (DecideTicketRow, error) {
@@ -66,6 +67,7 @@ func (q *Queries) DecideTicket(ctx context.Context, arg DecideTicketParams) (Dec
 		&i.ArgsSha256,
 		&i.ReservationID,
 		&i.ExpiresAt,
+		&i.EventID,
 	)
 	return i, err
 }
@@ -85,6 +87,41 @@ func (q *Queries) GetActivePolicy(ctx context.Context, tenantID contracts.Tenant
 	var i GetActivePolicyRow
 	err := row.Scan(&i.Payload, &i.Signature)
 	return i, err
+}
+
+const getAuditHead = `-- name: GetAuditHead :one
+SELECT h.seq, h.row_hash, (SELECT count(*) FROM audit_logs l WHERE l.tenant_id = h.tenant_id) AS logged
+FROM audit_heads h WHERE h.tenant_id = $1
+`
+
+type GetAuditHeadRow struct {
+	Seq     int64
+	RowHash []byte
+	Logged  int64
+}
+
+// One statement, so that rows added meanwhile cannot make the two numbers differ.
+func (q *Queries) GetAuditHead(ctx context.Context, tenantID contracts.TenantID) (GetAuditHeadRow, error) {
+	row := q.db.QueryRow(ctx, getAuditHead, tenantID)
+	var i GetAuditHeadRow
+	err := row.Scan(&i.Seq, &i.RowHash, &i.Logged)
+	return i, err
+}
+
+const getAuditPayload = `-- name: GetAuditPayload :one
+SELECT payload FROM audit_logs WHERE tenant_id = $1 AND event_id = $2
+`
+
+type GetAuditPayloadParams struct {
+	TenantID contracts.TenantID
+	EventID  contracts.AuditID
+}
+
+func (q *Queries) GetAuditPayload(ctx context.Context, arg GetAuditPayloadParams) ([]byte, error) {
+	row := q.db.QueryRow(ctx, getAuditPayload, arg.TenantID, arg.EventID)
+	var payload []byte
+	err := row.Scan(&payload)
+	return payload, err
 }
 
 const insertAuditHead = `-- name: InsertAuditHead :exec
@@ -259,9 +296,9 @@ func (q *Queries) InsertTenant(ctx context.Context, arg InsertTenantParams) erro
 }
 
 const insertTicket = `-- name: InsertTicket :exec
-INSERT INTO hitl_tickets (tenant_id, id, agent_id, connector, tool_name, args_sha256, redacted_args, reservation_id, expires_at)
-SELECT a.tenant_id, $1, a.id, $2, $3, $4, $5, $6, $7
-FROM agents a WHERE a.tenant_id = $8 AND a.id = $9
+INSERT INTO hitl_tickets (tenant_id, id, agent_id, connector, tool_name, args_sha256, redacted_args, reservation_id, expires_at, event_id)
+SELECT a.tenant_id, $1, a.id, $2, $3, $4, $5, $6, $7, $8
+FROM agents a WHERE a.tenant_id = $9 AND a.id = $10
 ON CONFLICT DO NOTHING
 `
 
@@ -273,6 +310,7 @@ type InsertTicketParams struct {
 	RedactedArgs  []byte
 	ReservationID contracts.ReservationID
 	ExpiresAt     time.Time
+	EventID       contracts.AuditID
 	TenantID      contracts.TenantID
 	AgentID       contracts.AgentID
 }
@@ -287,6 +325,7 @@ func (q *Queries) InsertTicket(ctx context.Context, arg InsertTicketParams) erro
 		arg.RedactedArgs,
 		arg.ReservationID,
 		arg.ExpiresAt,
+		arg.EventID,
 		arg.TenantID,
 		arg.AgentID,
 	)
@@ -668,9 +707,9 @@ func (q *Queries) MarkPublished(ctx context.Context, ids []int64) error {
 	return err
 }
 
-const reconcileReservation = `-- name: ReconcileReservation :execrows
+const reconcileReservation = `-- name: ReconcileReservation :one
 UPDATE quota_reservations SET state = $3, updated_at = now()
-WHERE tenant_id = $1 AND id = $2 AND state = 'IN_DOUBT'
+WHERE tenant_id = $1 AND id = $2 AND state = 'IN_DOUBT' RETURNING event_id, sent_at
 `
 
 type ReconcileReservationParams struct {
@@ -679,12 +718,16 @@ type ReconcileReservationParams struct {
 	State    string
 }
 
-func (q *Queries) ReconcileReservation(ctx context.Context, arg ReconcileReservationParams) (int64, error) {
-	result, err := q.db.Exec(ctx, reconcileReservation, arg.TenantID, arg.ID, arg.State)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+type ReconcileReservationRow struct {
+	EventID contracts.AuditID
+	SentAt  *time.Time
+}
+
+func (q *Queries) ReconcileReservation(ctx context.Context, arg ReconcileReservationParams) (ReconcileReservationRow, error) {
+	row := q.db.QueryRow(ctx, reconcileReservation, arg.TenantID, arg.ID, arg.State)
+	var i ReconcileReservationRow
+	err := row.Scan(&i.EventID, &i.SentAt)
+	return i, err
 }
 
 const setActiveVersion = `-- name: SetActiveVersion :exec
@@ -741,8 +784,8 @@ func (q *Queries) SettleReservation(ctx context.Context, arg SettleReservationPa
 }
 
 const upsertReservation = `-- name: UpsertReservation :exec
-INSERT INTO quota_reservations AS r (tenant_id, id, audit_id, agent_id, connector, tool_name, args_sha256, is_write, amount_cents, currency, quotas, state, sent_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+INSERT INTO quota_reservations AS r (tenant_id, id, audit_id, agent_id, connector, tool_name, args_sha256, is_write, amount_cents, currency, quotas, state, sent_at, event_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
 ON CONFLICT (tenant_id, id) DO UPDATE SET
     state = CASE WHEN r.state = 'RESERVED' OR EXCLUDED.state = 'COMMITTED' THEN EXCLUDED.state ELSE r.state END,
     sent_at = GREATEST(r.sent_at, EXCLUDED.sent_at),
@@ -764,6 +807,7 @@ type UpsertReservationParams struct {
 	Quotas      []byte
 	State       string
 	SentAt      *time.Time
+	EventID     contracts.AuditID
 }
 
 // Events can arrive twice or out of order. A commit is proof that the call happened, so it
@@ -784,6 +828,7 @@ func (q *Queries) UpsertReservation(ctx context.Context, arg UpsertReservationPa
 		arg.Quotas,
 		arg.State,
 		arg.SentAt,
+		arg.EventID,
 	)
 	return err
 }

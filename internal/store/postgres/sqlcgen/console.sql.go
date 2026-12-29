@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/authreins/ztg/pkg/contracts"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const attachPacks = `-- name: AttachPacks :execrows
@@ -360,6 +361,107 @@ func (q *Queries) ListAgents(ctx context.Context, arg ListAgentsParams) ([]ListA
 	return items, nil
 }
 
+const listAuditEvents = `-- name: ListAuditEvents :many
+SELECT l.seq, l.row_hash, l.payload, COALESCE(a.slug, '')::text AS agent, COALESCE(u.email, '')::text AS decided_by
+FROM audit_logs l
+CROSS JOIN LATERAL (SELECT convert_from(l.payload, 'UTF8')::jsonb AS doc) e
+LEFT JOIN agents a ON a.tenant_id = l.tenant_id AND a.id = (e.doc ->> 'agent_id')::uuid
+LEFT JOIN users u ON u.tenant_id = l.tenant_id AND u.id = (e.doc ->> 'decided_by')::uuid
+WHERE l.tenant_id = $1 AND ($2::bigint = 0 OR l.seq < $2::bigint)
+AND ($3::text = '' OR a.slug = $3::text) AND ($4::text = '' OR e.doc ->> 'decision' = $4::text)
+ORDER BY l.seq DESC LIMIT $5
+`
+
+type ListAuditEventsParams struct {
+	TenantID contracts.TenantID
+	Before   int64
+	Agent    string
+	Decision string
+	MaxRows  int32
+}
+
+type ListAuditEventsRow struct {
+	Seq       int64
+	RowHash   []byte
+	Payload   []byte
+	Agent     string
+	DecidedBy string
+}
+
+// shortcut: the filters read rows until enough match, revisit when a long log makes a rare
+// agent slow to find.
+func (q *Queries) ListAuditEvents(ctx context.Context, arg ListAuditEventsParams) ([]ListAuditEventsRow, error) {
+	rows, err := q.db.Query(ctx, listAuditEvents,
+		arg.TenantID,
+		arg.Before,
+		arg.Agent,
+		arg.Decision,
+		arg.MaxRows,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListAuditEventsRow
+	for rows.Next() {
+		var i ListAuditEventsRow
+		if err := rows.Scan(
+			&i.Seq,
+			&i.RowHash,
+			&i.Payload,
+			&i.Agent,
+			&i.DecidedBy,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listInDoubt = `-- name: ListInDoubt :many
+SELECT r.id, COALESCE(a.slug, '')::text AS agent, r.sent_at, l.payload
+FROM quota_reservations r JOIN audit_logs l ON l.tenant_id = r.tenant_id AND l.event_id = r.event_id
+LEFT JOIN agents a ON a.tenant_id = r.tenant_id AND a.id = r.agent_id
+WHERE r.tenant_id = $1 AND r.state = 'IN_DOUBT' ORDER BY r.updated_at DESC LIMIT 100
+`
+
+type ListInDoubtRow struct {
+	ID      contracts.ReservationID
+	Agent   string
+	SentAt  *time.Time
+	Payload []byte
+}
+
+// shortcut: only the newest 100, revisit when more calls than that are in doubt.
+func (q *Queries) ListInDoubt(ctx context.Context, tenantID contracts.TenantID) ([]ListInDoubtRow, error) {
+	rows, err := q.db.Query(ctx, listInDoubt, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListInDoubtRow
+	for rows.Next() {
+		var i ListInDoubtRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Agent,
+			&i.SentAt,
+			&i.Payload,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listPacks = `-- name: ListPacks :many
 SELECT p.name, p.source_yaml, p.template, p.template_sha256, p.updated_at,
     (SELECT COALESCE(array_agg(a.slug ORDER BY a.slug), '{}') FROM agent_pack_attachments x
@@ -441,6 +543,66 @@ func (q *Queries) ListPolicyVersions(ctx context.Context, tenantID contracts.Ten
 			&i.CreatedAt,
 			&i.Restores,
 			&i.CreatedBy,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTickets = `-- name: ListTickets :many
+SELECT t.id, CASE WHEN t.status = 'PENDING' AND t.expires_at <= now() THEN 'EXPIRED' ELSE t.status END::text AS status,
+    COALESCE(a.slug, '')::text AS agent, t.created_at, t.expires_at, COALESCE(u.email, '')::text AS decided_by, t.decided_at, l.payload
+FROM hitl_tickets t JOIN audit_logs l ON l.tenant_id = t.tenant_id AND l.event_id = t.event_id
+LEFT JOIN agents a ON a.tenant_id = t.tenant_id AND a.id = t.agent_id
+LEFT JOIN users u ON u.tenant_id = t.tenant_id AND u.id = t.decided_by
+WHERE t.tenant_id = $1 AND (t.id = $2::uuid
+    OR $2::uuid IS NULL AND (t.status = 'PENDING' AND t.expires_at > now()) = $3::boolean)
+ORDER BY CASE WHEN $3::boolean THEN t.expires_at END, t.created_at DESC LIMIT 100
+`
+
+type ListTicketsParams struct {
+	TenantID contracts.TenantID
+	ID       pgtype.UUID
+	Pending  bool
+}
+
+type ListTicketsRow struct {
+	ID        contracts.ApprovalID
+	Status    string
+	Agent     string
+	CreatedAt time.Time
+	ExpiresAt time.Time
+	DecidedBy string
+	DecidedAt *time.Time
+	Payload   []byte
+}
+
+// A ticket that nobody answered in time is over, even if no runtime has said so yet.
+//
+// shortcut: at most 100 rows, revisit when more requests than that wait at once.
+func (q *Queries) ListTickets(ctx context.Context, arg ListTicketsParams) ([]ListTicketsRow, error) {
+	rows, err := q.db.Query(ctx, listTickets, arg.TenantID, arg.ID, arg.Pending)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListTicketsRow
+	for rows.Next() {
+		var i ListTicketsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Status,
+			&i.Agent,
+			&i.CreatedAt,
+			&i.ExpiresAt,
+			&i.DecidedBy,
+			&i.DecidedAt,
+			&i.Payload,
 		); err != nil {
 			return nil, err
 		}

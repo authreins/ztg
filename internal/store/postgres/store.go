@@ -211,24 +211,17 @@ func (s *Store) PublishPolicy(ctx context.Context, p Publication, build func(q *
 //
 // shortcut: one transaction per event, revisit when one tenant's audit stream lags.
 func (s *Store) AppendAudit(ctx context.Context, key ed25519.PrivateKey, kid string, e contracts.AuditEvent) error {
+	if !e.DecidedBy.IsZero() {
+		return errors.New("a runtime cannot say what a person has decided")
+	}
+	e.Connector, e.Tool, e.HumanSub = audit.Storable(e.Connector), audit.Storable(e.Tool), audit.Storable(e.HumanSub)
 	return s.InTenant(ctx, func(id contracts.TenantID, q *sqlcgen.Queries) error {
-		head, err := q.LockAuditHead(ctx, id)
-		if err != nil {
-			return fmt.Errorf("lock audit chain: %w", err)
-		}
-		row, err := audit.Append(key, audit.Head{Tenant: id, Seq: head.Seq, Hash: [32]byte(head.RowHash)}, e)
+		head, err := lockChain(ctx, id, q)
 		if err != nil {
 			return err
 		}
-		added, err := q.InsertAuditLog(ctx, sqlcgen.InsertAuditLogParams{
-			TenantID: id, EventID: e.ID, OccurredAt: e.OccurredAt, Seq: row.Seq,
-			PrevHash: row.PrevHash[:], RowHash: row.Hash[:], Payload: row.Payload, RowSig: row.Signature, Kid: kid,
-		})
-		if err != nil {
-			return fmt.Errorf("save audit row: %w", err)
-		}
-		if added == 0 {
-			return nil
+		if added, err := extendChain(ctx, q, head, key, kid, e); err != nil || !added {
+			return err
 		}
 		if e.Reservation != nil {
 			if err := upsertReservation(ctx, q, e); err != nil {
@@ -240,11 +233,57 @@ func (s *Store) AppendAudit(ctx context.Context, key ed25519.PrivateKey, kid str
 				return fmt.Errorf("save approval: %w", err)
 			}
 		}
-		if err := q.SetAuditHead(ctx, sqlcgen.SetAuditHeadParams{TenantID: id, Seq: row.Seq, RowHash: row.Hash[:]}); err != nil {
-			return fmt.Errorf("move audit chain head: %w", err)
-		}
 		return nil
 	})
+}
+
+// lockChain makes everything that adds to a tenant's audit chain wait for each other. It
+// must be the first lock of a transaction, or two of them could wait for each other forever.
+func lockChain(ctx context.Context, id contracts.TenantID, q *sqlcgen.Queries) (audit.Head, error) {
+	head, err := q.LockAuditHead(ctx, id)
+	if err != nil {
+		return audit.Head{}, fmt.Errorf("lock audit chain: %w", err)
+	}
+	return audit.Head{Tenant: id, Seq: head.Seq, Hash: [32]byte(head.RowHash)}, nil
+}
+
+// extendChain adds an event after head, unless it is already there.
+func extendChain(ctx context.Context, q *sqlcgen.Queries, head audit.Head, key ed25519.PrivateKey, kid string, e contracts.AuditEvent) (added bool, err error) {
+	row, err := audit.Append(key, head, e)
+	if err != nil {
+		return false, err
+	}
+	n, err := q.InsertAuditLog(ctx, sqlcgen.InsertAuditLogParams{
+		TenantID: head.Tenant, EventID: e.ID, OccurredAt: e.OccurredAt, Seq: row.Seq,
+		PrevHash: row.PrevHash[:], RowHash: row.Hash[:], Payload: row.Payload, RowSig: row.Signature, Kid: kid,
+	})
+	if err != nil {
+		return false, fmt.Errorf("save audit row: %w", err)
+	}
+	if n == 0 {
+		return false, nil
+	}
+	if err := q.SetAuditHead(ctx, sqlcgen.SetAuditHeadParams{TenantID: head.Tenant, Seq: row.Seq, RowHash: row.Hash[:]}); err != nil {
+		return false, fmt.Errorf("move audit chain head: %w", err)
+	}
+	return true, nil
+}
+
+// recordDecision adds what a person has decided about a call to the audit chain. opened is
+// the event that made the call wait, and change edits a copy of it.
+func recordDecision(ctx context.Context, q *sqlcgen.Queries, head audit.Head, key auth.SigningKey, opened contracts.AuditID, by contracts.UserID, change func(*contracts.AuditEvent)) (contracts.AuditEvent, error) {
+	var e contracts.AuditEvent
+	payload, err := q.GetAuditPayload(ctx, sqlcgen.GetAuditPayloadParams{TenantID: head.Tenant, EventID: opened})
+	if err != nil {
+		return e, fmt.Errorf("read audit event %s: %w", opened, err)
+	}
+	if err := json.Unmarshal(payload, &e); err != nil {
+		return e, fmt.Errorf("decode audit event %s: %w", opened, err)
+	}
+	e.ID, e.DecidedBy, e.OccurredAt = contracts.NewAuditID(), by, time.Now().UTC().Truncate(time.Millisecond)
+	change(&e)
+	_, err = extendChain(ctx, q, head, key.Private(), key.ID, e)
+	return e, err
 }
 
 func upsertReservation(ctx context.Context, q *sqlcgen.Queries, e contracts.AuditEvent) error {
@@ -261,7 +300,7 @@ func upsertReservation(ctx context.Context, q *sqlcgen.Queries, e contracts.Audi
 	}
 	return q.UpsertReservation(ctx, sqlcgen.UpsertReservationParams{
 		TenantID: e.TenantID, ID: r.ID, AuditID: r.AuditID, AgentID: e.AgentID, Connector: e.Connector, ToolName: e.Tool,
-		ArgsSha256: e.ArgsSHA256, IsWrite: r.Write, AmountCents: r.Amount, Currency: r.Currency, Quotas: quotas, State: string(state), SentAt: r.SentAt,
+		ArgsSha256: e.ArgsSHA256, IsWrite: r.Write, AmountCents: r.Amount, Currency: r.Currency, Quotas: quotas, State: string(state), SentAt: r.SentAt, EventID: e.ID,
 	})
 }
 
@@ -273,7 +312,7 @@ func saveTicket(ctx context.Context, q *sqlcgen.Queries, e contracts.AuditEvent)
 		}
 		return q.InsertTicket(ctx, sqlcgen.InsertTicketParams{
 			TenantID: e.TenantID, ID: e.Approval.ID, AgentID: e.AgentID, Connector: e.Connector, ToolName: e.Tool,
-			ArgsSha256: e.ArgsSHA256, RedactedArgs: e.RedactedArgs, ReservationID: e.Reservation.ID, ExpiresAt: e.Approval.ExpiresAt,
+			ArgsSha256: e.ArgsSHA256, RedactedArgs: e.RedactedArgs, ReservationID: e.Reservation.ID, ExpiresAt: e.Approval.ExpiresAt, EventID: e.ID,
 		})
 	case contracts.ApprovalConsumed, contracts.ApprovalExpired:
 		status, err := e.Approval.State.MarshalText()
@@ -285,18 +324,23 @@ func saveTicket(ctx context.Context, q *sqlcgen.Queries, e contracts.AuditEvent)
 	return nil // the event only repeats a person's answer
 }
 
-// DecideApproval records a person's answer and queues it for Redis, with a signed permit if
-// they approve. Only the first answer counts. The caller must check that user may decide.
-func (s *Store) DecideApproval(ctx context.Context, key auth.SigningKey, id contracts.ApprovalID, user contracts.UserID, approve bool) error {
-	state := contracts.ApprovalDenied
+// DecideApproval records a person's answer, in the audit chain too, and queues it for Redis,
+// with a signed permit if they approve. Only the first answer counts. The caller must check
+// that user may decide. It returns the audit event.
+func (s *Store) DecideApproval(ctx context.Context, keys auth.Keys, id contracts.ApprovalID, user contracts.UserID, approve bool) (e contracts.AuditEvent, err error) {
+	state, effect, deny := contracts.ApprovalDenied, contracts.EffectDeny, contracts.StatusApprovalDenied
 	if approve {
-		state = contracts.ApprovalApproved
+		state, effect, deny = contracts.ApprovalApproved, contracts.EffectAllow, ""
 	}
 	status, err := state.MarshalText()
 	if err != nil {
-		return err
+		return e, err
 	}
-	return s.InTenant(ctx, func(tenantID contracts.TenantID, q *sqlcgen.Queries) error {
+	err = s.InTenant(ctx, func(tenantID contracts.TenantID, q *sqlcgen.Queries) error {
+		head, err := lockChain(ctx, tenantID, q)
+		if err != nil {
+			return err
+		}
 		t, err := q.DecideTicket(ctx, sqlcgen.DecideTicketParams{TenantID: tenantID, ID: id, Status: string(status), DecidedBy: &user})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotPending
@@ -306,7 +350,7 @@ func (s *Store) DecideApproval(ctx context.Context, key auth.SigningKey, id cont
 		}
 		d := engine.Decision{ID: id, Approved: approve}
 		if approve {
-			d.Permit, err = auth.SignPermit(key, auth.Permit{
+			d.Permit, err = auth.SignPermit(keys.HITL, auth.Permit{
 				Tenant: tenantID, Approval: id, Reservation: t.ReservationID, Agent: t.AgentID,
 				Connector: t.Connector, Tool: t.ToolName, ArgsSHA256: t.ArgsSha256, ExpiresAt: t.ExpiresAt,
 			})
@@ -314,9 +358,16 @@ func (s *Store) DecideApproval(ctx context.Context, key auth.SigningKey, id cont
 				return err
 			}
 		}
-		_, err = queue(ctx, q, tenantID, engine.TopicApproval, d)
+		if _, err := queue(ctx, q, tenantID, engine.TopicApproval, d); err != nil {
+			return err
+		}
+		e, err = recordDecision(ctx, q, head, keys.Audit, t.EventID, user, func(e *contracts.AuditEvent) {
+			e.Decision, e.DenyStatus = effect, deny
+			e.Approval = &contracts.Approval{ID: id, State: state, ExpiresAt: t.ExpiresAt}
+		})
 		return err
 	})
+	return e, err
 }
 
 // SetKillSwitch turns a target off or on and queues the change for Redis. Repeating a
@@ -383,28 +434,56 @@ func queue(ctx context.Context, q *sqlcgen.Queries, id contracts.TenantID, topic
 	return event, nil
 }
 
-// ReconcileReservation ends a call in doubt, once someone has found out whether it
-// happened, and queues the change for Redis. Of several attempts only the first succeeds.
-func (s *Store) ReconcileReservation(ctx context.Context, id contracts.ReservationID, happened bool) error {
+// ReconcileReservation ends a call in doubt, once user has found out whether it happened. It
+// adds that to the audit chain and queues the change for Redis. Of several attempts only the
+// first succeeds. It returns the audit event.
+func (s *Store) ReconcileReservation(ctx context.Context, keys auth.Keys, id contracts.ReservationID, user contracts.UserID, happened bool) (e contracts.AuditEvent, err error) {
 	r := engine.Reconciliation{ID: id, State: contracts.StateReleased}
 	if happened {
 		r.State = contracts.StateCommitted
 	}
 	state, err := r.State.MarshalText()
 	if err != nil {
-		return err
+		return e, err
 	}
-	return s.InTenant(ctx, func(tenantID contracts.TenantID, q *sqlcgen.Queries) error {
-		n, err := q.ReconcileReservation(ctx, sqlcgen.ReconcileReservationParams{TenantID: tenantID, ID: id, State: string(state)})
+	err = s.InTenant(ctx, func(tenantID contracts.TenantID, q *sqlcgen.Queries) error {
+		head, err := lockChain(ctx, tenantID, q)
+		if err != nil {
+			return err
+		}
+		row, err := q.ReconcileReservation(ctx, sqlcgen.ReconcileReservationParams{TenantID: tenantID, ID: id, State: string(state)})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotInDoubt
+		}
 		if err != nil {
 			return fmt.Errorf("reconcile reservation: %w", err)
 		}
-		if n == 0 {
-			return ErrNotInDoubt
+		if _, err := queue(ctx, q, tenantID, engine.TopicReservation, r); err != nil {
+			return err
 		}
-		_, err = queue(ctx, q, tenantID, engine.TopicReservation, r)
+		e, err = recordDecision(ctx, q, head, keys.Audit, row.EventID, user, func(e *contracts.AuditEvent) {
+			e.Reservation.State, e.Reservation.SentAt = r.State, row.SentAt
+			if e.Approval != nil { // it must have been given, or the call would not have been sent
+				e.Approval.State, e.DenyStatus = contracts.ApprovalConsumed, ""
+			}
+		})
 		return err
 	})
+	return e, err
+}
+
+// AuditHead returns the last row of the tenant's chain, and how many rows there are. In an
+// intact log, that is the sequence number of the last one.
+func (s *Store) AuditHead(ctx context.Context) (head audit.Head, rows int64, err error) {
+	err = s.InTenant(ctx, func(id contracts.TenantID, q *sqlcgen.Queries) error {
+		row, err := q.GetAuditHead(ctx, id)
+		if err != nil {
+			return fmt.Errorf("read audit chain head: %w", err)
+		}
+		head, rows = audit.Head{Tenant: id, Seq: row.Seq, Hash: [32]byte(row.RowHash)}, row.Logged
+		return nil
+	})
+	return head, rows, err
 }
 
 // AuditRows returns up to limit rows of the tenant's chain after a sequence number, in

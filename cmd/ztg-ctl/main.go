@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"slices"
 	"syscall"
 
 	"github.com/authreins/ztg/pkg/app/control"
@@ -18,6 +19,7 @@ var errUsage = errors.New(`usage: ztg-ctl <command>
 commands:
   reset-password <email>   give a console user a new random password, end their
                            sessions and lift a lock after too many tries
+  verify-audit             check that nobody has changed the audit log
 
 It reads the same ZTG_ variables as ztg-control`)
 
@@ -32,11 +34,20 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, getenv func(string) string, out io.Writer) error {
-	if len(args) != 2 || args[0] != "reset-password" {
+	reset := len(args) == 2 && args[0] == "reset-password"
+	if !reset && !slices.Equal(args, []string{"verify-audit"}) {
 		return errUsage
 	}
 	cfg, err := control.ConfigFromEnv(getenv)
 	if err != nil {
+		return err
+	}
+	if !reset {
+		rows, hash, err := control.VerifyAudit(ctx, cfg)
+		if err != nil {
+			return fmt.Errorf("verify the audit log: %w", err)
+		}
+		_, err = fmt.Fprintf(out, "The audit log is intact: %d rows, the last with the hash %s\n", rows, hash)
 		return err
 	}
 	password, err := control.ResetPassword(ctx, cfg, args[1])

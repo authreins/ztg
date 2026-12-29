@@ -81,3 +81,35 @@ SELECT r.scope, r.agent_id, r.token_id, COALESCE(a.slug, '')::text AS agent, r.r
 FROM revocations r LEFT JOIN agents a ON a.tenant_id = r.tenant_id AND a.id = r.agent_id
 LEFT JOIN users u ON u.tenant_id = r.tenant_id AND u.id = r.created_by
 WHERE r.tenant_id = $1 AND r.lifted_at IS NULL AND (r.scope <> 'token' OR r.created_at > now() - interval '91 days') ORDER BY r.version DESC;
+
+-- A ticket that nobody answered in time is over, even if no runtime has said so yet.
+--
+-- shortcut: at most 100 rows, revisit when more requests than that wait at once.
+-- name: ListTickets :many
+SELECT t.id, CASE WHEN t.status = 'PENDING' AND t.expires_at <= now() THEN 'EXPIRED' ELSE t.status END::text AS status,
+    COALESCE(a.slug, '')::text AS agent, t.created_at, t.expires_at, COALESCE(u.email, '')::text AS decided_by, t.decided_at, l.payload
+FROM hitl_tickets t JOIN audit_logs l ON l.tenant_id = t.tenant_id AND l.event_id = t.event_id
+LEFT JOIN agents a ON a.tenant_id = t.tenant_id AND a.id = t.agent_id
+LEFT JOIN users u ON u.tenant_id = t.tenant_id AND u.id = t.decided_by
+WHERE t.tenant_id = sqlc.arg(tenant_id) AND (t.id = sqlc.narg(id)::uuid
+    OR sqlc.narg(id)::uuid IS NULL AND (t.status = 'PENDING' AND t.expires_at > now()) = sqlc.arg(pending)::boolean)
+ORDER BY CASE WHEN sqlc.arg(pending)::boolean THEN t.expires_at END, t.created_at DESC LIMIT 100;
+
+-- shortcut: only the newest 100, revisit when more calls than that are in doubt.
+-- name: ListInDoubt :many
+SELECT r.id, COALESCE(a.slug, '')::text AS agent, r.sent_at, l.payload
+FROM quota_reservations r JOIN audit_logs l ON l.tenant_id = r.tenant_id AND l.event_id = r.event_id
+LEFT JOIN agents a ON a.tenant_id = r.tenant_id AND a.id = r.agent_id
+WHERE r.tenant_id = $1 AND r.state = 'IN_DOUBT' ORDER BY r.updated_at DESC LIMIT 100;
+
+-- shortcut: the filters read rows until enough match, revisit when a long log makes a rare
+-- agent slow to find.
+-- name: ListAuditEvents :many
+SELECT l.seq, l.row_hash, l.payload, COALESCE(a.slug, '')::text AS agent, COALESCE(u.email, '')::text AS decided_by
+FROM audit_logs l
+CROSS JOIN LATERAL (SELECT convert_from(l.payload, 'UTF8')::jsonb AS doc) e
+LEFT JOIN agents a ON a.tenant_id = l.tenant_id AND a.id = (e.doc ->> 'agent_id')::uuid
+LEFT JOIN users u ON u.tenant_id = l.tenant_id AND u.id = (e.doc ->> 'decided_by')::uuid
+WHERE l.tenant_id = sqlc.arg(tenant_id) AND (sqlc.arg(before)::bigint = 0 OR l.seq < sqlc.arg(before)::bigint)
+AND (sqlc.arg(agent)::text = '' OR a.slug = sqlc.arg(agent)::text) AND (sqlc.arg(decision)::text = '' OR e.doc ->> 'decision' = sqlc.arg(decision)::text)
+ORDER BY l.seq DESC LIMIT sqlc.arg(max_rows);

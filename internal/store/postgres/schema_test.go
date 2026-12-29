@@ -365,9 +365,9 @@ func TestTenantIsolation(t *testing.T) {
 				`INSERT INTO agent_pack_attachments (tenant_id, agent_id, pack_id) VALUES ($1, $1, $1)`,
 				`INSERT INTO policy_versions (tenant_id, version, policy_sha256, payload, signature, kid) VALUES ($1, 1, repeat('0', 64), '', sha512(''), 'k')`,
 				`INSERT INTO outbox_events (tenant_id, topic, payload, published_at) VALUES ($1, 'policy', '', now())`,
-				`INSERT INTO hitl_tickets (tenant_id, id, agent_id, connector, tool_name, args_sha256, reservation_id, expires_at) VALUES ($1, $1, $1, 'c', 't', repeat('0', 64), $1, now())`,
+				`INSERT INTO hitl_tickets (tenant_id, id, agent_id, connector, tool_name, args_sha256, reservation_id, expires_at, event_id) VALUES ($1, $1, $1, 'c', 't', repeat('0', 64), $1, now(), $1)`,
 				`INSERT INTO revocations (tenant_id, id, scope, version) VALUES ($1, $1, 'tenant', 1)`,
-				`INSERT INTO quota_reservations (tenant_id, id, audit_id, agent_id, connector, tool_name, args_sha256, is_write, quotas, state) VALUES ($1, $1, $1, $1, 'c', 't', repeat('0', 64), true, '{}', 'RESERVED')`,
+				`INSERT INTO quota_reservations (tenant_id, id, audit_id, agent_id, connector, tool_name, args_sha256, is_write, quotas, state, event_id) VALUES ($1, $1, $1, $1, 'c', 't', repeat('0', 64), true, '{}', 'RESERVED', $1)`,
 				`INSERT INTO audit_logs (tenant_id, event_id, occurred_at, seq, prev_hash, row_hash, payload, row_sig, kid) VALUES ($1, $1, '2026-12-28', 1, sha256(''), sha256(''), '', sha512(''), 'k')`,
 			} {
 				if _, err := tx.Exec(t.Context(), sql, id); err != nil {

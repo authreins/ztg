@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/authreins/ztg/internal/auth"
@@ -39,6 +40,8 @@ type App struct {
 	library packs.Library
 	replica string
 	handler http.Handler
+	// verifying is held while a user has the audit log checked.
+	verifying sync.Mutex
 }
 
 // NewControlApp migrates the database and wires the management plane. Several replicas may

@@ -126,7 +126,7 @@ func TestSettleReservation(t *testing.T) {
 			a.save(e)
 			a.save(other)
 			if tt.approved {
-				if err := a.s.DecideApproval(a.ctx, a.keys.HITL, e.Approval.ID, a.user, true); err != nil {
+				if _, err := a.s.DecideApproval(a.ctx, a.keys, e.Approval.ID, a.user, true); err != nil {
 					t.Fatal(err)
 				}
 			}

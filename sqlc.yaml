@@ -32,6 +32,14 @@ sql:
             go_type: { import: time, type: Time, pointer: true }
           - column: hitl_tickets.id
             go_type: github.com/authreins/ztg/pkg/contracts.ApprovalID
+          - column: hitl_tickets.event_id
+            go_type: github.com/authreins/ztg/pkg/contracts.AuditID
+          - column: hitl_tickets.created_at
+            go_type: time.Time
+          - column: hitl_tickets.decided_at
+            go_type: { import: time, type: Time, pointer: true }
+          - column: quota_reservations.event_id
+            go_type: github.com/authreins/ztg/pkg/contracts.AuditID
           - column: hitl_tickets.agent_id
             go_type: github.com/authreins/ztg/pkg/contracts.AgentID
           - column: hitl_tickets.reservation_id

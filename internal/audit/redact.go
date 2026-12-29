@@ -43,8 +43,13 @@ var (
 	cardNumber  = regexp.MustCompile(`\b[2-6]\d(?:[ -]?\d){11,17}\b`)
 )
 
+// Storable replaces the one character that Postgres cannot store. An agent could otherwise
+// send it to keep a call out of the audit log.
+func Storable(s string) string { return strings.ReplaceAll(s, "\x00", "\uFFFD") }
+
 // RedactString removes credentials and personal data from text.
 func RedactString(s string) string {
+	s = Storable(s)
 	// Before the email pattern, which would otherwise match "password@host".
 	s = urlPassword.ReplaceAllString(s, "://"+redacted+"@")
 	s = secretText.ReplaceAllString(s, redacted)
@@ -71,10 +76,9 @@ func redactValue(v any) any {
 		out := make(map[string]any, len(v))
 		for key, el := range v {
 			if secretKey(key) {
-				out[key] = redacted
-			} else {
-				out[RedactString(key)] = redactValue(el)
+				el = redacted
 			}
+			out[RedactString(key)] = redactValue(el)
 		}
 		return out
 	case []any:

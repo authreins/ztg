@@ -80,6 +80,15 @@ func (a *App) endpoints(hooks ext.ControlHooks) []endpoint {
 		{"GET /api/v1/kill-switches", viewer, a.listSwitches},
 		// Only an admin can turn one off again.
 		{"POST /api/v1/kill-switches", approver, a.setSwitch},
+
+		{"GET /api/v1/approvals", viewer, a.listApprovals},
+		{"GET /api/v1/approvals/{approval}", viewer, a.showApproval},
+		{"POST /api/v1/approvals/{approval}/decide", approver, a.decideApproval},
+		{"GET /api/v1/calls-in-doubt", viewer, a.listInDoubt},
+		{"POST /api/v1/calls-in-doubt/{reservation}/reconcile", approver, a.reconcileCall},
+
+		{"GET /api/v1/audit", viewer, a.listAudit},
+		{"GET /api/v1/audit/verify", viewer, a.verifyAudit},
 	}
 }
 
@@ -96,6 +105,10 @@ func (a *App) serveEndpoint(e endpoint) http.Handler {
 		user, _ := login.UserFrom(r.Context())
 		if e.role == 0 || user.Role < e.role {
 			httpjson.Fail(w, forbidden)
+			return
+		}
+		if strings.Contains(r.URL.Path, "\x00") { // Postgres cannot even look for it
+			a.fail(w, r, postgres.ErrNotFound)
 			return
 		}
 		id, err := tenant.FromContext(r.Context())
@@ -156,6 +169,8 @@ func (a *App) fail(w http.ResponseWriter, r *http.Request, err error) {
 		{postgres.ErrAgentExists, http.StatusConflict, "AGENT_EXISTS"},
 		{postgres.ErrPackExists, http.StatusConflict, "PACK_EXISTS"},
 		{postgres.ErrPackInUse, http.StatusConflict, "PACK_IN_USE"},
+		{postgres.ErrNotPending, http.StatusConflict, "NOT_PENDING"},
+		{postgres.ErrNotInDoubt, http.StatusConflict, "NOT_IN_DOUBT"},
 		{postgres.ErrUnknownPack, http.StatusUnprocessableEntity, "UNKNOWN_PACK"},
 	} {
 		if errors.Is(err, k.err) {

@@ -276,7 +276,7 @@ func TestApprovalFromEndToEnd(t *testing.T) {
 	}
 	go call("alice")
 	id := ticket("PENDING")
-	if err := g.app.store.DecideApproval(g.ctx, g.app.keys.HITL, id, g.user, true); err != nil {
+	if _, err := g.app.store.DecideApproval(g.ctx, g.app.keys, id, g.user, true); err != nil {
 		t.Fatal(err)
 	}
 	if r := <-result; r.Deny != nil || r.Outcome != engine.OutcomeDone {
@@ -304,9 +304,10 @@ func TestApprovalFromEndToEnd(t *testing.T) {
 	if n := g.chain(); n < 5 {
 		t.Errorf("the audit log has %d rows", n)
 	}
-	if n := g.query("SELECT count(*)::text FROM outbox_events WHERE published_at IS NULL"); n != "0" {
-		t.Errorf("%s outbox events are left", n)
-	}
+	// The relay marks an event only after Redis has it, so the call can be faster.
+	g.eventually("no outbox events are left", func() bool {
+		return g.query("SELECT count(*)::text FROM outbox_events WHERE published_at IS NULL") == "0"
+	})
 }
 
 // TestKillSwitchReleasesAbandonedCall is about a call whose runtime is gone, so that only

@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/authreins/ztg/internal/audit"
+	"github.com/authreins/ztg/internal/auth"
 	"github.com/authreins/ztg/internal/engine"
 	"github.com/authreins/ztg/internal/policy"
 	"github.com/authreins/ztg/internal/store/postgres/sqlcgen"
@@ -495,6 +497,11 @@ func TestReconcileReservation(t *testing.T) {
 	admin := connectAs(t, testURL)
 	id, ctx := newTenant(t, s)
 	_, otherCtx := newTenant(t, s)
+	user := contracts.NewUserID()
+	keys, err := auth.DeriveKeys(bytes.Repeat([]byte{7}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
 	add := func(state contracts.ReservationState) contracts.ReservationID {
 		t.Helper()
 		r := contracts.Reservation{ID: contracts.NewReservationID(), AuditID: contracts.NewAuditID(), State: state, SentAt: &now}
@@ -521,7 +528,7 @@ func TestReconcileReservation(t *testing.T) {
 
 	for happened, want := range map[bool]string{true: "COMMITTED", false: "RELEASED"} {
 		r := add(contracts.StateInDoubt)
-		if err := s.ReconcileReservation(otherCtx, r, happened); !errors.Is(err, ErrNotInDoubt) {
+		if _, err := s.ReconcileReservation(otherCtx, keys, r, user, happened); !errors.Is(err, ErrNotInDoubt) {
 			t.Errorf("another tenant's attempt = %v, want ErrNotInDoubt", err)
 		}
 		check(r, "IN_DOUBT")
@@ -529,7 +536,7 @@ func TestReconcileReservation(t *testing.T) {
 		errs := make([]error, 8)
 		var wg sync.WaitGroup
 		for i := range errs {
-			wg.Go(func() { errs[i] = s.ReconcileReservation(ctx, r, happened) })
+			wg.Go(func() { _, errs[i] = s.ReconcileReservation(ctx, keys, r, user, happened) })
 		}
 		wg.Wait()
 		won := 0
@@ -543,18 +550,18 @@ func TestReconcileReservation(t *testing.T) {
 		if won != 1 {
 			t.Errorf("%d attempts succeeded, want 1", won)
 		}
-		if err := s.ReconcileReservation(ctx, r, !happened); !errors.Is(err, ErrNotInDoubt) {
+		if _, err := s.ReconcileReservation(ctx, keys, r, user, !happened); !errors.Is(err, ErrNotInDoubt) {
 			t.Errorf("a later change of mind = %v, want ErrNotInDoubt", err)
 		}
 		check(r, want, `{"id":"`+r.String()+`","state":"`+want+`"}`)
 	}
 	for _, state := range []contracts.ReservationState{contracts.StateReserved, contracts.StateCommitted, contracts.StateReleased} {
 		r := add(state)
-		if err := s.ReconcileReservation(ctx, r, false); !errors.Is(err, ErrNotInDoubt) {
+		if _, err := s.ReconcileReservation(ctx, keys, r, user, false); !errors.Is(err, ErrNotInDoubt) {
 			t.Errorf("reconcile from state %d = %v, want ErrNotInDoubt", state, err)
 		}
 	}
-	if err := s.ReconcileReservation(ctx, contracts.NewReservationID(), true); !errors.Is(err, ErrNotInDoubt) {
+	if _, err := s.ReconcileReservation(ctx, keys, contracts.NewReservationID(), user, true); !errors.Is(err, ErrNotInDoubt) {
 		t.Errorf("reconcile of nothing = %v, want ErrNotInDoubt", err)
 	}
 }

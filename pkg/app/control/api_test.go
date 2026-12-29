@@ -154,16 +154,19 @@ func (c *console) want(what string, got, want any) {
 // TestEveryRouteChecksTheRole covers the whole table, so a new route cannot forget it.
 func TestEveryRouteChecksTheRole(t *testing.T) {
 	c := newConsole(idleGateway(t))
-	stopping := map[string]bool{"POST /api/v1/agents/{agent}/tokens/{token}/revoke": true, "POST /api/v1/kill-switches": true}
+	approving := map[string]bool{
+		"POST /api/v1/agents/{agent}/tokens/{token}/revoke": true, "POST /api/v1/kill-switches": true,
+		"POST /api/v1/approvals/{approval}/decide": true, "POST /api/v1/calls-in-doubt/{reservation}/reconcile": true,
+	}
 	for _, e := range c.api.endpoints(ext.ControlHooks{}) {
 		method, path, _ := strings.Cut(e.pattern, " ")
-		path = strings.TrimPrefix(strings.NewReplacer("{agent}", "x", "{token}", "x", "{pack}", "x", "{version}", "x").Replace(path), "/api/v1/")
+		path = strings.TrimPrefix(strings.NewReplacer("{agent}", "x", "{token}", "x", "{pack}", "x", "{version}", "x", "{approval}", "x", "{reservation}", "x").Replace(path), "/api/v1/")
 		var in any
 		if method != "GET" {
 			in = body{}
 		}
 		c.refused("nobody", method, path, in, 401, "UNAUTHENTICATED")
-		for user, allowed := range map[string]bool{"viewer": method == "GET", "approver": method == "GET" || stopping[e.pattern], "admin": true} {
+		for user, allowed := range map[string]bool{"viewer": method == "GET", "approver": method == "GET" || approving[e.pattern], "admin": true} {
 			status, out := c.call(user, method, path, in)
 			if status == 403 == allowed {
 				t.Errorf("%s: %s = %d %v, allowed = %t", user, e.pattern, status, out, allowed)
@@ -173,6 +176,9 @@ func TestEveryRouteChecksTheRole(t *testing.T) {
 			}
 		}
 	}
+
+	c.refused("viewer", "GET", "agents/%00", nil, 404, "NOT_FOUND")
+	c.refused("admin", "DELETE", "packs/x%00", nil, 404, "NOT_FOUND")
 
 	w := httptest.NewRecorder()
 	c.api.serveEndpoint(endpoint{serve: func(*request) (any, error) { return nil, nil }}).ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), "GET", "/", nil))

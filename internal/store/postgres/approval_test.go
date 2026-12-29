@@ -3,14 +3,17 @@ package postgres
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/authreins/ztg/internal/audit"
 	"github.com/authreins/ztg/internal/auth"
 	"github.com/authreins/ztg/internal/engine"
 	"github.com/authreins/ztg/pkg/contracts"
@@ -122,15 +125,35 @@ func TestTicketFromAudit(t *testing.T) {
 	}
 }
 
+// TestNULInACall covers a character that Postgres cannot store, but an agent can send.
+func TestNULInACall(t *testing.T) {
+	a := newApprovalTenant(t)
+	args, err := audit.Redact(map[string]any{"a\x00b": "x\x00y", "list": []any{"\x00"}, "password\x00": "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := a.ask(time.Hour)
+	e.OccurredAt = time.Now()
+	e.RedactedArgs, e.Tool, e.Connector, e.HumanSub = args, "to\x00ol", "conn\x00", "ann\x00"
+	a.save(e)
+	a.wantStatus(e.Approval.ID, "PENDING")
+	if callers, err := a.s.RecentCallers(a.ctx, time.Now().Add(-time.Hour)); err != nil || len(callers) != 1 {
+		t.Errorf("recent callers = %v, %v, want one", callers, err)
+	}
+	if !json.Valid(args) {
+		t.Errorf("args = %s", args)
+	}
+}
+
 func TestDecideApproval(t *testing.T) {
 	a := newApprovalTenant(t)
 	e := a.ask(time.Hour)
 	a.save(e)
 	_, otherCtx := newTenant(t, a.s)
-	if err := a.s.DecideApproval(otherCtx, a.keys.HITL, e.Approval.ID, a.user, true); !errors.Is(err, ErrNotPending) {
+	if _, err := a.s.DecideApproval(otherCtx, a.keys, e.Approval.ID, a.user, true); !errors.Is(err, ErrNotPending) {
 		t.Errorf("another tenant's answer = %v, want ErrNotPending", err)
 	}
-	if err := a.s.DecideApproval(a.ctx, a.keys.HITL, e.Approval.ID, contracts.NewUserID(), true); err == nil {
+	if _, err := a.s.DecideApproval(a.ctx, a.keys, e.Approval.ID, contracts.NewUserID(), true); err == nil {
 		t.Error("an unknown user's answer was accepted")
 	}
 	a.wantStatus(e.Approval.ID, "PENDING")
@@ -138,7 +161,7 @@ func TestDecideApproval(t *testing.T) {
 	errs := make([]error, 8)
 	var wg sync.WaitGroup
 	for i := range errs {
-		wg.Go(func() { errs[i] = a.s.DecideApproval(a.ctx, a.keys.HITL, e.Approval.ID, a.user, true) })
+		wg.Go(func() { _, errs[i] = a.s.DecideApproval(a.ctx, a.keys, e.Approval.ID, a.user, true) })
 	}
 	wg.Wait()
 	won := 0
@@ -180,10 +203,10 @@ func TestDecideApproval(t *testing.T) {
 	denied, late := a.ask(time.Hour), a.ask(-time.Second)
 	a.save(denied)
 	a.save(late)
-	if err := a.s.DecideApproval(a.ctx, a.keys.HITL, late.Approval.ID, a.user, true); !errors.Is(err, ErrNotPending) {
+	if _, err := a.s.DecideApproval(a.ctx, a.keys, late.Approval.ID, a.user, true); !errors.Is(err, ErrNotPending) {
 		t.Errorf("an answer after the deadline = %v, want ErrNotPending", err)
 	}
-	if err := a.s.DecideApproval(a.ctx, a.keys.HITL, denied.Approval.ID, a.user, false); err != nil {
+	if _, err := a.s.DecideApproval(a.ctx, a.keys, denied.Approval.ID, a.user, false); err != nil {
 		t.Fatal(err)
 	}
 	a.wantStatus(denied.Approval.ID, "DENIED")
@@ -277,6 +300,233 @@ func TestKillSwitchOrder(t *testing.T) {
 			if strings.Contains(e, `"on":true`) != (i%2 == 0) {
 				t.Fatalf("event %d is %s", i, e)
 			}
+		}
+	}
+}
+
+// decisions returns the audit events that a person caused, newest first.
+func (a *approvalTenant) decisions() []contracts.AuditEvent {
+	a.Helper()
+	entries, err := a.s.AuditEntries(a.ctx, AuditFilter{Limit: 100})
+	if err != nil {
+		a.Fatal(err)
+	}
+	var out []contracts.AuditEvent
+	for _, r := range entries {
+		var e contracts.AuditEvent
+		if err := json.Unmarshal(r.Payload, &e); err != nil {
+			a.Fatal(err)
+		}
+		if e.DecidedBy.IsZero() != (r.DecidedBy == "") {
+			a.Errorf("row %d names %q for %s", r.Seq, r.DecidedBy, e.DecidedBy)
+		}
+		if !e.DecidedBy.IsZero() {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// intact verifies the chain, whose rows after the first few are signed with the real key.
+func (a *approvalTenant) intact(decided int) {
+	a.Helper()
+	rows, err := a.s.AuditRows(a.ctx, 0, 1000)
+	if err != nil {
+		a.Fatal(err)
+	}
+	head, n := audit.Head{Tenant: a.id}, 0
+	for _, r := range rows {
+		key := testKey.Public().(ed25519.PublicKey)
+		if bytes.Contains(r.Payload, []byte(`"decided_by"`)) {
+			key, n = a.keys.Audit.Public().Key(), n+1
+		}
+		if head, err = audit.Verify(key, head, r); err != nil {
+			a.Fatal(err)
+		}
+	}
+	if n != decided {
+		a.Errorf("%d decisions in the audit log, want %d", n, decided)
+	}
+	if last, count, err := a.s.AuditHead(a.ctx); err != nil || last != head || count != head.Seq {
+		a.Errorf("AuditHead() = %+v, %d, %v, want %+v", last, count, err, head)
+	}
+}
+
+// TestDecisionsAreOnRecord checks that the signed log names the person who decided.
+func TestDecisionsAreOnRecord(t *testing.T) {
+	for name, tt := range map[string]struct {
+		approve  bool
+		decision contracts.Effect
+		deny     contracts.DenyStatus
+		state    contracts.ApprovalState
+	}{
+		"approve": {true, contracts.EffectAllow, "", contracts.ApprovalApproved},
+		"deny":    {false, contracts.EffectDeny, contracts.StatusApprovalDenied, contracts.ApprovalDenied},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newApprovalTenant(t)
+			want := a.ask(time.Hour)
+			want.Decision, want.RuleIDs = contracts.EffectRequireApproval, []string{"pay"}
+			want.Reservation.Quotas = map[string]int64{"org:q": 60}
+			a.save(want)
+			a.report(want, contracts.ApprovalPending) // the agent asked again
+			before := time.Now().Add(-time.Millisecond)
+			got, err := a.s.DecideApproval(a.ctx, a.keys, want.Approval.ID, a.user, tt.approve)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.ID == want.ID || got.ID.IsZero() || got.OccurredAt.Before(before) || got.OccurredAt.After(time.Now()) {
+				t.Errorf("event %s at %s", got.ID, got.OccurredAt)
+			}
+			want.ID, want.OccurredAt, want.DecidedBy = got.ID, got.OccurredAt, a.user
+			want.Decision, want.DenyStatus, want.Approval.State = tt.decision, tt.deny, tt.state
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("event = %+v\nwant    %+v", got, want)
+			}
+			if saved := a.decisions(); len(saved) != 1 || !reflect.DeepEqual(saved[0], want) {
+				t.Errorf("saved %+v, want %+v", saved, want)
+			}
+			// What does not count leaves nothing behind.
+			if _, err := a.s.DecideApproval(a.ctx, a.keys, want.Approval.ID, a.user, !tt.approve); !errors.Is(err, ErrNotPending) {
+				t.Errorf("a second answer = %v, want ErrNotPending", err)
+			}
+			a.intact(1)
+		})
+	}
+
+	for happened, state := range map[bool]contracts.ReservationState{true: contracts.StateCommitted, false: contracts.StateReleased} {
+		for _, approved := range []bool{true, false} {
+			a := newApprovalTenant(t)
+			want := a.ask(time.Hour)
+			want.Decision, want.DenyStatus = contracts.EffectRequireApproval, contracts.StatusPendingApproval
+			if !approved {
+				// In shadow mode, this is what would have stopped the call.
+				want.Decision, want.DenyStatus, want.Mode, want.Approval = contracts.EffectAllow, contracts.StatusQuotaExceeded, contracts.ModeShadow, nil
+			}
+			a.save(want)
+			sent := want
+			r := *want.Reservation
+			r.State, r.SentAt = contracts.StateInDoubt, new(now)
+			sent.ID, sent.Reservation = contracts.NewAuditID(), &r
+			if approved {
+				sent.DenyStatus = ""
+				sent.Approval = &contracts.Approval{ID: want.Approval.ID, State: contracts.ApprovalConsumed, ExpiresAt: want.Approval.ExpiresAt}
+			}
+			a.save(sent)
+			got, err := a.s.ReconcileReservation(a.ctx, a.keys, r.ID, a.user, happened)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want = sent
+			want.ID, want.OccurredAt, want.DecidedBy, r.State = got.ID, got.OccurredAt, a.user, state
+			if got.ID == sent.ID || !reflect.DeepEqual(got, want) || !reflect.DeepEqual(a.decisions(), []contracts.AuditEvent{want}) {
+				t.Errorf("event = %+v\nwant    %+v", got, want)
+			}
+			a.intact(1)
+		}
+	}
+}
+
+// TestRepeatedEventChangesNothing is about an event that Redis hands out twice.
+func TestRepeatedEventChangesNothing(t *testing.T) {
+	a := newApprovalTenant(t)
+	e := a.ask(time.Hour)
+	changed := func() []string {
+		t.Helper()
+		return queryStrings(t, connectAs(t, testURL), "SELECT updated_at::text FROM quota_reservations WHERE tenant_id = $1", a.id)
+	}
+	a.save(e)
+	before := changed()
+	a.save(e)
+	if after := changed(); len(before) != 1 || !slices.Equal(after, before) {
+		t.Errorf("changed at %v, then at %v", before, after)
+	}
+	a.intact(0)
+}
+
+func TestRuntimeCannotForgeADecision(t *testing.T) {
+	a := newApprovalTenant(t)
+	e := a.ask(time.Hour)
+	e.DecidedBy = a.user
+	if err := a.s.AppendAudit(a.ctx, testKey, "kid-1", e); err == nil {
+		t.Error("an event that names a person was accepted from a runtime")
+	}
+	a.wantStatus(e.Approval.ID)
+	a.intact(0)
+}
+
+// TestDecideWhileEventsArrive would hang or fail if the two took their locks in another order.
+func TestDecideWhileEventsArrive(t *testing.T) {
+	a := newApprovalTenant(t)
+	const n = 20
+	asked := make([]contracts.AuditEvent, n)
+	for i := range asked {
+		asked[i] = a.ask(time.Hour)
+		a.save(asked[i])
+	}
+	errs := make(chan error, 2*n)
+	for _, e := range asked {
+		go func() {
+			_, err := a.s.DecideApproval(a.ctx, a.keys, e.Approval.ID, a.user, true)
+			errs <- err
+		}()
+		again := e
+		again.ID = contracts.NewAuditID()
+		again.Approval = &contracts.Approval{ID: e.Approval.ID, State: contracts.ApprovalExpired, ExpiresAt: e.Approval.ExpiresAt}
+		go func() { errs <- a.s.AppendAudit(a.ctx, testKey, "kid-1", again) }()
+	}
+	decided := n
+	for range 2 * n {
+		if err := <-errs; errors.Is(err, ErrNotPending) {
+			decided--
+		} else if err != nil {
+			t.Error(err)
+		}
+	}
+	a.intact(decided)
+}
+
+func TestTickets(t *testing.T) {
+	a := newApprovalTenant(t)
+	ids := func(pending bool) (out []contracts.ApprovalID) {
+		t.Helper()
+		tickets, err := a.s.Tickets(a.ctx, pending)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, k := range tickets {
+			out = append(out, k.ID)
+		}
+		return out
+	}
+	later, sooner, late, denied := a.ask(2*time.Hour), a.ask(time.Hour), a.ask(-time.Second), a.ask(time.Hour)
+	for _, e := range []contracts.AuditEvent{later, sooner, late, denied} {
+		a.save(e)
+	}
+	if _, err := a.s.DecideApproval(a.ctx, a.keys, denied.Approval.ID, a.user, false); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := ids(true), []contracts.ApprovalID{sooner.Approval.ID, later.Approval.ID}; !slices.Equal(got, want) {
+		t.Errorf("pending = %v, want %v", got, want)
+	}
+	if got, want := ids(false), []contracts.ApprovalID{denied.Approval.ID, late.Approval.ID}; !slices.Equal(got, want) {
+		t.Errorf("closed = %v, want %v", got, want)
+	}
+	got, err := a.s.Ticket(a.ctx, late.Approval.ID)
+	if err != nil || got.Status != contracts.ApprovalExpired || got.Agent != "a" || got.DecidedBy != "" || got.DecidedAt != nil ||
+		!got.ExpiresAt.Equal(late.Approval.ExpiresAt) || got.Event.ID != late.ID || time.Since(got.RequestedAt) > time.Minute {
+		t.Errorf("late = %+v, %v", got, err)
+	}
+	if got, err = a.s.Ticket(a.ctx, denied.Approval.ID); err != nil || got.Status != contracts.ApprovalDenied || got.DecidedBy != "a@example.com" || got.DecidedAt == nil {
+		t.Errorf("denied = %+v, %v", got, err)
+	}
+	_, other := newTenant(t, a.s)
+	if _, err := a.s.Ticket(other, denied.Approval.ID); !errors.Is(err, ErrNotFound) {
+		t.Errorf("another tenant's ticket = %v, want ErrNotFound", err)
+	}
+	for _, pending := range []bool{true, false} {
+		if got, err := a.s.Tickets(other, pending); err != nil || len(got) != 0 {
+			t.Errorf("another tenant sees %v, %v", got, err)
 		}
 	}
 }

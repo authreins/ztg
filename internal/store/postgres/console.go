@@ -2,12 +2,14 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/authreins/ztg/internal/engine"
 	"github.com/authreins/ztg/internal/policy"
@@ -458,6 +460,120 @@ func (s *Store) ActiveSwitches(ctx context.Context) ([]ActiveSwitch, error) {
 			out = append(out, ActiveSwitch{Target: t, Agent: r.Agent, Reason: r.Reason, Since: r.CreatedAt, By: r.CreatedBy, Version: r.Version})
 		}
 		return nil
+	})
+	return out, err
+}
+
+// Ticket is a request to a person to approve one call.
+type Ticket struct {
+	ID          contracts.ApprovalID
+	Status      contracts.ApprovalState
+	Agent       string
+	RequestedAt time.Time
+	ExpiresAt   time.Time
+	// DecidedBy is an email. It is empty, and DecidedAt nil, if nobody has answered.
+	DecidedBy string
+	DecidedAt *time.Time
+	// Event is what the call wanted to do.
+	Event contracts.AuditEvent
+}
+
+// Tickets returns the requests that wait for an answer, those that expire first at the top,
+// or the latest ones that are over.
+func (s *Store) Tickets(ctx context.Context, pending bool) ([]Ticket, error) {
+	return s.tickets(ctx, sqlcgen.ListTicketsParams{Pending: pending})
+}
+
+// Ticket returns one request, or ErrNotFound.
+func (s *Store) Ticket(ctx context.Context, id contracts.ApprovalID) (Ticket, error) {
+	found, err := s.tickets(ctx, sqlcgen.ListTicketsParams{ID: pgtype.UUID{Bytes: id.Bytes(), Valid: true}})
+	if err == nil && len(found) == 0 {
+		err = ErrNotFound
+	}
+	if err != nil {
+		return Ticket{}, err
+	}
+	return found[0], nil
+}
+
+func (s *Store) tickets(ctx context.Context, p sqlcgen.ListTicketsParams) ([]Ticket, error) {
+	var out []Ticket
+	err := s.InTenant(ctx, func(id contracts.TenantID, q *sqlcgen.Queries) error {
+		p.TenantID = id
+		rows, err := q.ListTickets(ctx, p)
+		if err != nil {
+			return err
+		}
+		for _, r := range rows {
+			t := Ticket{ID: r.ID, Agent: r.Agent, RequestedAt: r.CreatedAt, ExpiresAt: r.ExpiresAt, DecidedBy: r.DecidedBy, DecidedAt: r.DecidedAt}
+			if err := errors.Join(t.Status.UnmarshalText([]byte(r.Status)), json.Unmarshal(r.Payload, &t.Event)); err != nil {
+				return fmt.Errorf("approval %s: %w", r.ID, err)
+			}
+			out = append(out, t)
+		}
+		return nil
+	})
+	return out, err
+}
+
+// DoubtfulCall may or may not have happened.
+type DoubtfulCall struct {
+	ID     contracts.ReservationID
+	Agent  string
+	SentAt time.Time
+	// Event is what the call wanted to do.
+	Event contracts.AuditEvent
+}
+
+// CallsInDoubt returns the calls that a person must look into, newest first.
+func (s *Store) CallsInDoubt(ctx context.Context) ([]DoubtfulCall, error) {
+	var out []DoubtfulCall
+	err := s.InTenant(ctx, func(id contracts.TenantID, q *sqlcgen.Queries) error {
+		rows, err := q.ListInDoubt(ctx, id)
+		if err != nil {
+			return err
+		}
+		for _, r := range rows {
+			c := DoubtfulCall{ID: r.ID, Agent: r.Agent, SentAt: value(r.SentAt)}
+			if err := json.Unmarshal(r.Payload, &c.Event); err != nil {
+				return fmt.Errorf("reservation %s: %w", r.ID, err)
+			}
+			out = append(out, c)
+		}
+		return nil
+	})
+	return out, err
+}
+
+// AuditFilter picks audit events. Zero values do not limit anything but Limit.
+type AuditFilter struct {
+	// Before is the sequence number after the last event to return.
+	Before   int64
+	Agent    string
+	Decision string
+	Limit    int32
+}
+
+// AuditEntry is one row of the audit log, for people to read.
+type AuditEntry struct {
+	Seq  int64
+	Hash []byte
+	// Payload is the event's JSON as it was signed.
+	Payload []byte
+	Agent   string
+	// DecidedBy is an email, or empty.
+	DecidedBy string
+}
+
+// AuditEntries returns the newest events that match, newest first.
+func (s *Store) AuditEntries(ctx context.Context, f AuditFilter) ([]AuditEntry, error) {
+	var out []AuditEntry
+	err := s.InTenant(ctx, func(id contracts.TenantID, q *sqlcgen.Queries) error {
+		rows, err := q.ListAuditEvents(ctx, sqlcgen.ListAuditEventsParams{TenantID: id, Before: f.Before, Agent: f.Agent, Decision: f.Decision, MaxRows: f.Limit})
+		for _, r := range rows {
+			out = append(out, AuditEntry{Seq: r.Seq, Hash: r.RowHash, Payload: r.Payload, Agent: r.Agent, DecidedBy: r.DecidedBy})
+		}
+		return err
 	})
 	return out, err
 }

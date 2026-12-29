@@ -27,6 +27,9 @@ type AuditEvent struct {
 	Reservation *Reservation `json:"reservation,omitempty"`
 	// Approval is set if a person must approve the call, and says where that stands now.
 	Approval *Approval `json:"approval,omitempty"`
+	// DecidedBy is the console user who answered an approval or settled a call in doubt. Only
+	// ztg-control sets it, never a runtime.
+	DecidedBy UserID `json:"decided_by,omitzero"`
 }
 
 // Approval is a request to a person to approve one call. It holds that call's Reservation.

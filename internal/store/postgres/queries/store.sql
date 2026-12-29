@@ -35,6 +35,14 @@ INSERT INTO audit_logs (tenant_id, event_id, occurred_at, seq, prev_hash, row_ha
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 ON CONFLICT DO NOTHING;
 
+-- One statement, so that rows added meanwhile cannot make the two numbers differ.
+-- name: GetAuditHead :one
+SELECT h.seq, h.row_hash, (SELECT count(*) FROM audit_logs l WHERE l.tenant_id = h.tenant_id) AS logged
+FROM audit_heads h WHERE h.tenant_id = $1;
+
+-- name: GetAuditPayload :one
+SELECT payload FROM audit_logs WHERE tenant_id = $1 AND event_id = $2;
+
 -- name: SetAuditHead :exec
 UPDATE audit_heads SET seq = $2, row_hash = $3 WHERE tenant_id = $1;
 
@@ -46,17 +54,17 @@ WHERE tenant_id = $1 AND seq > sqlc.arg(after_seq) ORDER BY seq LIMIT sqlc.arg(m
 -- always wins. Nothing else changes a reservation that has left RESERVED: only
 -- ReconcileReservation releases one in doubt.
 -- name: UpsertReservation :exec
-INSERT INTO quota_reservations AS r (tenant_id, id, audit_id, agent_id, connector, tool_name, args_sha256, is_write, amount_cents, currency, quotas, state, sent_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+INSERT INTO quota_reservations AS r (tenant_id, id, audit_id, agent_id, connector, tool_name, args_sha256, is_write, amount_cents, currency, quotas, state, sent_at, event_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
 ON CONFLICT (tenant_id, id) DO UPDATE SET
     state = CASE WHEN r.state = 'RESERVED' OR EXCLUDED.state = 'COMMITTED' THEN EXCLUDED.state ELSE r.state END,
     sent_at = GREATEST(r.sent_at, EXCLUDED.sent_at),
     quotas = r.quotas || EXCLUDED.quotas,
     updated_at = now();
 
--- name: ReconcileReservation :execrows
+-- name: ReconcileReservation :one
 UPDATE quota_reservations SET state = sqlc.arg(state), updated_at = now()
-WHERE tenant_id = $1 AND id = $2 AND state = 'IN_DOUBT';
+WHERE tenant_id = $1 AND id = $2 AND state = 'IN_DOUBT' RETURNING event_id, sent_at;
 
 -- Takes over what became of a call from Redis, unless an audit event has told already. The
 -- time of sending is a guess if the event about it got lost.
@@ -93,8 +101,8 @@ JOIN policy_versions v ON v.tenant_id = s.tenant_id AND v.version = s.active_ver
 
 -- A ticket for an agent that was deleted in the meantime is not needed anymore.
 -- name: InsertTicket :exec
-INSERT INTO hitl_tickets (tenant_id, id, agent_id, connector, tool_name, args_sha256, redacted_args, reservation_id, expires_at)
-SELECT a.tenant_id, sqlc.arg(id), a.id, sqlc.arg(connector), sqlc.arg(tool_name), sqlc.arg(args_sha256), sqlc.arg(redacted_args), sqlc.arg(reservation_id), sqlc.arg(expires_at)
+INSERT INTO hitl_tickets (tenant_id, id, agent_id, connector, tool_name, args_sha256, redacted_args, reservation_id, expires_at, event_id)
+SELECT a.tenant_id, sqlc.arg(id), a.id, sqlc.arg(connector), sqlc.arg(tool_name), sqlc.arg(args_sha256), sqlc.arg(redacted_args), sqlc.arg(reservation_id), sqlc.arg(expires_at), sqlc.arg(event_id)
 FROM agents a WHERE a.tenant_id = sqlc.arg(tenant_id) AND a.id = sqlc.arg(agent_id)
 ON CONFLICT DO NOTHING;
 
@@ -106,7 +114,7 @@ WHERE tenant_id = $1 AND id = $2 AND (status = 'APPROVED' OR status = 'PENDING' 
 -- name: DecideTicket :one
 UPDATE hitl_tickets SET status = sqlc.arg(status), decided_by = sqlc.arg(decided_by), decided_at = now()
 WHERE tenant_id = $1 AND id = $2 AND status = 'PENDING' AND expires_at > now()
-RETURNING agent_id, connector, tool_name, args_sha256, reservation_id, expires_at;
+RETURNING agent_id, connector, tool_name, args_sha256, reservation_id, expires_at, event_id;
 
 -- name: IsRevoked :one
 SELECT EXISTS (SELECT 1 FROM revocations WHERE tenant_id = sqlc.arg(tenant_id) AND scope = sqlc.arg(scope) AND lifted_at IS NULL
