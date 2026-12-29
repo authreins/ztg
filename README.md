@@ -1,4 +1,4 @@
-<img src="docs/logo.svg" width="72" alt="">
+<img src="apps/web/app/icon.svg" width="72" alt="">
 
 # AuthReins ZTG
 

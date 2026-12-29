@@ -2,8 +2,8 @@ import { Icon, type IconName } from "@/components/icon";
 import { Mark } from "@/components/logo";
 
 /*
- * The picture on the sign-in page: agents above, tools below, and calls that travel between
- * them through the gate. The card at the right follows three of them, which are allowed, held
+ * The picture on the sign-in page: tools above, agents below, and calls that travel up
+ * from the agents through the gate. The card at the right follows three of them, which are allowed, held
  * for a person, or denied. Every part runs on the SVG's own clock, so they stay in step.
  * Someone who prefers less motion gets one still scene.
  */
@@ -22,8 +22,8 @@ const tools: [End, End, End, End] = [
   { name: "REST APIs", icon: "code", x: 528, width: 160 },
   { name: "Your APIs", icon: "connectors", x: 718, width: 156 },
 ];
-const into = (x: number) => `M${x} 92C${x} 214 440 176 440 322`;
-const outOf = (x: number) => `M440 482C440 620 ${x} 596 ${x} 752`;
+const into = (x: number) => `M${x} 752C${x} 596 440 620 440 482`;
+const outOf = (x: number) => `M440 322C440 176 ${x} 214 ${x} 92`;
 
 type Tone = "ok" | "wait" | "no";
 type Scene = { from: number; agent: End; title: string; reason: string; verdicts: { at: number; tone: Tone; word: string; foot: string }[]; leaves?: number };
@@ -183,7 +183,7 @@ export function Flow({ className = "" }: { className?: string }) {
           <path key={x} d={outOf(x)} className="stroke-primary/20" />
         ))}
       </g>
-      <svg x="385" y="347" width="110" height="110" className="text-primary">
+      <svg x="394" y="353" width="92" height="92" className="text-primary">
         <Mark className="size-full" />
       </svg>
 
@@ -202,8 +202,8 @@ export function Flow({ className = "" }: { className?: string }) {
         ))}
       </g>
 
-      <Ends items={agents} y={36} />
-      <Ends items={tools} y={752} />
+      <Ends items={tools} y={36} />
+      <Ends items={agents} y={752} />
 
       <g transform="translate(8 236)">
         <Panel width={232} height={190} />
