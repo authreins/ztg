@@ -8,8 +8,8 @@ One path, finished before anything else: Claude Code asks for a refund through Z
 
 - [~] **R1: refunds through Stripe's MCP server.** Done: `stripe-safe` allows `stripe_api_write` with `stripe_api_operation_id: PostRefunds` and nothing else, reads the amount from `parameters.amount`, and has one daily cap over MCP and REST. Checked in a Stripe sandbox with a normal secret key (`TestStripeSandbox`, with the key in `ZTG_TEST_STRIPE_KEY`). Left: the same test with an agent key, because from 2027-01-11 Stripe's MCP server takes no others. The key is to be made after that date, and until then refunds over MCP stop working with a normal key. It shows whether sandboxes offer such keys, and what Stripe answers when it wants to approve a refund itself. Until then, that answer leaves the call `IN_DOUBT`, and a repeat with `human_confirmation` is denied.
 - [x] **R2: the console for this path.** Connector setup, agents and policy (YAML editor, `Simulate`, publish and roll back), approvals and calls in doubt, live events, the audit log, and the kill-switch. Checked in Chrome from an empty database to a $250.00 refund in a Stripe sandbox. Left for R4: a key from the real AWS Secrets Manager.
-- [ ] **R3: packaging.** Docker images, one `docker-compose.yml`, and a quick start that somebody else can follow in 10 minutes.
-- [ ] **R4: the whole path with real services.** A Stripe sandbox, and the key in AWS Secrets Manager.
+- [x] **R3: packaging.** Three images, `deploy/oss/docker-compose.yml`, `deploy/oss/setup.sh` and the quick start in `README.md`. Checked from a clean copy of the repository to an approved $75.00 refund in a Stripe sandbox, through a restart, and with Claude Code connected. Left: somebody who does not know ZTG follows it with a stopwatch, and images that need no build.
+- [ ] **R4: the whole path with real services.** A Stripe sandbox, and the key in AWS Secrets Manager. The compose file has to give ZTG an AWS identity for that.
 
 **Postponed until somebody uses it:** `/internal/v1/bundles/*`, more starter packs, MCP servers that want their key in another header, the visual policy builder, runtime screens, and the chaos suite of M5.
 

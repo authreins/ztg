@@ -1,0 +1,112 @@
+# ZTG on one computer. Run ./setup.sh once, which writes .env, and then:
+#   docker compose up -d --wait
+name: ztg
+
+# The keys of connectors that ZTG reads from .env. Add a line for each further one.
+x-keys: &keys
+  ZTG_SECRET_STRIPE:
+
+x-locked: &locked
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+services:
+  postgres:
+    image: postgres:18
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ztg_admin
+      POSTGRES_PASSWORD: ${ZTG_POSTGRES_PASSWORD:?Run ./setup.sh first}
+      POSTGRES_DB: ztg
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    networks: [database]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "ztg_admin", "-d", "ztg"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  redis:
+    image: redis:8
+    restart: unless-stopped
+    # The file keeps the used-up limits through a restart.
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${ZTG_REDIS_PASSWORD:?Run ./setup.sh first}"]
+    environment:
+      REDISCLI_AUTH: ${ZTG_REDIS_PASSWORD}
+    volumes:
+      - redis-data:/data
+    networks: [bus]
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  ztg-control:
+    <<: *locked
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile.control
+    environment:
+      <<: *keys
+      ZTG_MASTER_KEY: ${ZTG_MASTER_KEY:?Run ./setup.sh first}
+      ZTG_ADMIN_DATABASE_URL: postgres://ztg_admin:${ZTG_POSTGRES_PASSWORD}@postgres:5432/ztg
+      ZTG_DATABASE_PASSWORD: ${ZTG_DATABASE_PASSWORD:?Run ./setup.sh first}
+      ZTG_REDIS_URL: redis://:${ZTG_REDIS_PASSWORD}@redis:6379/0
+      ZTG_PUBLIC_URL: http://localhost:${ZTG_CONSOLE_PORT:-3000}
+      ZTG_GATEWAY_URL: http://localhost:${ZTG_GATEWAY_PORT:-8443}
+      ALLOW_PRIVATE_UPSTREAMS: ${ALLOW_PRIVATE_UPSTREAMS:-false}
+    networks: [database, bus, console]
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+
+  # It gets neither the master key nor a way to Postgres.
+  ztg-runtime:
+    <<: *locked
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile.runtime
+    environment:
+      <<: *keys
+      ZTG_RUNTIME_KEYS: ${ZTG_RUNTIME_KEYS:?Run ./setup.sh first}
+      ZTG_REDIS_URL: redis://:${ZTG_REDIS_PASSWORD}@redis:6379/0
+      ALLOW_PRIVATE_UPSTREAMS: ${ALLOW_PRIVATE_UPSTREAMS:-false}
+    ports:
+      - "127.0.0.1:${ZTG_GATEWAY_PORT:-8443}:8443"
+    networks: [bus, gateway]
+    # A call that has just been sent may finish.
+    stop_grace_period: 75s
+    depends_on:
+      redis: { condition: service_healthy }
+
+  ztg-web:
+    <<: *locked
+    build:
+      context: ../../apps/web
+      dockerfile: ../../deploy/docker/Dockerfile.web
+    environment:
+      ZTG_CONTROL_URL: http://ztg-control:8080
+    ports:
+      - "127.0.0.1:${ZTG_CONSOLE_PORT:-3000}:3000"
+    networks: [console]
+    depends_on: [ztg-control]
+    healthcheck:
+      # The sign-in page asks ztg-control, so this checks both.
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/signin').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 3s
+      timeout: 5s
+      retries: 30
+
+networks:
+  database: { internal: true }
+  bus: { internal: true }
+  console:
+  gateway:
+
+volumes:
+  postgres-data:
+  redis-data:

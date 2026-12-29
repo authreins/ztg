@@ -1,6 +1,10 @@
-.git
-.env
-.env.*
-**/node_modules
-**/.next
-apps/web
+# The Go images get only what is listed here, so that no .env can end up in a layer.
+*
+!go.mod
+!go.sum
+!cmd
+!internal
+!packs
+!pkg
+**/.env
+**/.env.*
