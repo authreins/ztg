@@ -548,7 +548,9 @@ func (s *Store) CallsInDoubt(ctx context.Context) ([]DoubtfulCall, error) {
 // AuditFilter picks audit events. Zero values do not limit anything but Limit.
 type AuditFilter struct {
 	// Before is the sequence number after the last event to return.
-	Before   int64
+	Before int64
+	// After is the sequence number before the first event to return.
+	After    int64
 	Agent    string
 	Decision string
 	Limit    int32
@@ -569,7 +571,7 @@ type AuditEntry struct {
 func (s *Store) AuditEntries(ctx context.Context, f AuditFilter) ([]AuditEntry, error) {
 	var out []AuditEntry
 	err := s.InTenant(ctx, func(id contracts.TenantID, q *sqlcgen.Queries) error {
-		rows, err := q.ListAuditEvents(ctx, sqlcgen.ListAuditEventsParams{TenantID: id, Before: f.Before, Agent: f.Agent, Decision: f.Decision, MaxRows: f.Limit})
+		rows, err := q.ListAuditEvents(ctx, sqlcgen.ListAuditEventsParams{TenantID: id, Before: f.Before, After: f.After, Agent: f.Agent, Decision: f.Decision, MaxRows: f.Limit})
 		for _, r := range rows {
 			out = append(out, AuditEntry{Seq: r.Seq, Hash: r.RowHash, Payload: r.Payload, Agent: r.Agent, DecidedBy: r.DecidedBy})
 		}

@@ -25,6 +25,18 @@ const (
 	verifyBatch  = 1000
 )
 
+type auditView struct {
+	Seq       int64           `json:"seq"`
+	Hash      string          `json:"hash"`
+	Agent     string          `json:"agent"`
+	DecidedBy string          `json:"decided_by,omitempty"`
+	Event     json.RawMessage `json:"event"`
+}
+
+func viewEntry(e postgres.AuditEntry) auditView {
+	return auditView{e.Seq, hex.EncodeToString(e.Hash), e.Agent, e.DecidedBy, e.Payload}
+}
+
 func (a *App) listAudit(r *request) (any, error) {
 	q := r.URL.Query()
 	f := postgres.AuditFilter{Agent: q.Get("agent"), Decision: q.Get("decision"), Limit: auditPage}
@@ -52,20 +64,13 @@ func (a *App) listAudit(r *request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	type view struct {
-		Seq       int64           `json:"seq"`
-		Hash      string          `json:"hash"`
-		Agent     string          `json:"agent"`
-		DecidedBy string          `json:"decided_by,omitempty"`
-		Event     json.RawMessage `json:"event"`
-	}
 	answer := struct {
-		Events []view `json:"events"`
+		Events []auditView `json:"events"`
 		// Next is the value of before for the next page, if there may be one.
 		Next int64 `json:"next_before,omitzero"`
-	}{Events: []view{}}
+	}{Events: []auditView{}}
 	for _, e := range entries {
-		answer.Events = append(answer.Events, view{e.Seq, hex.EncodeToString(e.Hash), e.Agent, e.DecidedBy, e.Payload})
+		answer.Events = append(answer.Events, viewEntry(e))
 	}
 	if len(entries) == int(f.Limit) {
 		answer.Next = entries[len(entries)-1].Seq

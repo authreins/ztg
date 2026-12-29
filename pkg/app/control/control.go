@@ -40,6 +40,11 @@ type App struct {
 	library packs.Library
 	replica string
 	handler http.Handler
+	// auth is who signs users in, for requests that run long enough to be checked again.
+	auth ext.AuthProvider
+	// stopping is closed when the server shuts down, so that open streams end.
+	stopping chan struct{}
+	streams  streamCount
 	// verifying is held while a user has the audit log checked.
 	verifying sync.Mutex
 }
@@ -55,7 +60,7 @@ func NewControlApp(ctx context.Context, cfg Config, hooks ext.ControlHooks, log 
 	if err := postgres.Migrate(ctx, cfg.AdminDatabaseURL, passwords, time.Now()); err != nil {
 		return nil, fmt.Errorf("migrate the database: %w", err)
 	}
-	app := &App{cfg: cfg, log: log, sink: hooks.AuditSink}
+	app := &App{cfg: cfg, log: log, sink: hooks.AuditSink, stopping: make(chan struct{})}
 	if app.sink == nil {
 		app.sink = ext.NoopAuditSink{}
 	}
@@ -180,6 +185,7 @@ func (a *App) serve(ctx context.Context, l net.Listener) error {
 		Handler: a.handler, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 2 * time.Minute,
 		ErrorLog: slog.NewLogLogger(a.log.Handler(), slog.LevelWarn),
 	}
+	srv.RegisterOnShutdown(func() { close(a.stopping) })
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(l) }()
 	a.log.InfoContext(ctx, "listening", "addr", l.Addr().String())

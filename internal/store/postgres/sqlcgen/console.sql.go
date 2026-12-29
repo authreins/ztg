@@ -368,13 +368,15 @@ CROSS JOIN LATERAL (SELECT convert_from(l.payload, 'UTF8')::jsonb AS doc) e
 LEFT JOIN agents a ON a.tenant_id = l.tenant_id AND a.id = (e.doc ->> 'agent_id')::uuid
 LEFT JOIN users u ON u.tenant_id = l.tenant_id AND u.id = (e.doc ->> 'decided_by')::uuid
 WHERE l.tenant_id = $1 AND ($2::bigint = 0 OR l.seq < $2::bigint)
-AND ($3::text = '' OR a.slug = $3::text) AND ($4::text = '' OR e.doc ->> 'decision' = $4::text)
-ORDER BY l.seq DESC LIMIT $5
+AND l.seq > $3::bigint
+AND ($4::text = '' OR a.slug = $4::text) AND ($5::text = '' OR e.doc ->> 'decision' = $5::text)
+ORDER BY l.seq DESC LIMIT $6
 `
 
 type ListAuditEventsParams struct {
 	TenantID contracts.TenantID
 	Before   int64
+	After    int64
 	Agent    string
 	Decision string
 	MaxRows  int32
@@ -394,6 +396,7 @@ func (q *Queries) ListAuditEvents(ctx context.Context, arg ListAuditEventsParams
 	rows, err := q.db.Query(ctx, listAuditEvents,
 		arg.TenantID,
 		arg.Before,
+		arg.After,
 		arg.Agent,
 		arg.Decision,
 		arg.MaxRows,

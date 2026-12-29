@@ -26,6 +26,7 @@ type Config struct {
 	// Only tests set these.
 	bcryptCost    int
 	maintainPause time.Duration
+	livePing      time.Duration
 }
 
 // Format hides the secrets, whatever the verb.

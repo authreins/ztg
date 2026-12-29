@@ -11,6 +11,7 @@ import (
 
 	"github.com/authreins/ztg/internal/httpjson"
 	"github.com/authreins/ztg/internal/tenant"
+	"github.com/authreins/ztg/pkg/contracts"
 	"github.com/authreins/ztg/pkg/ext"
 )
 
@@ -117,16 +118,7 @@ func UserFrom(ctx context.Context) (User, bool) {
 // takes effect at once.
 func Require(p ext.AuthProvider, users Users, log *slog.Logger, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		id, err := p.Authenticate(r)
-		ctx := tenant.NewContext(r.Context(), id.Tenant)
-		var u User
-		if err == nil {
-			if id.Tenant.IsZero() || id.User.IsZero() {
-				err = ext.ErrUnauthenticated
-			} else {
-				u, err = users.ConsoleUser(ctx, id.User)
-			}
-		}
+		ctx, u, err := identify(p, users, r)
 		switch {
 		case errors.Is(err, ext.ErrUnauthenticated), errors.Is(err, ErrNoUser):
 			replyError(w, http.StatusUnauthorized, "UNAUTHENTICATED", "Sign in first.")
@@ -137,6 +129,36 @@ func Require(p ext.AuthProvider, users Users, log *slog.Logger, next http.Handle
 			next.ServeHTTP(w, r.WithContext(context.WithValue(ctx, userKey{}, u)))
 		}
 	})
+}
+
+// StillSignedIn checks a request again that runs for a long time. The same user must still
+// be signed in to the same tenant, and have at least role.
+func StillSignedIn(p ext.AuthProvider, users Users, r *http.Request, role contracts.Role) bool {
+	before, _ := UserFrom(r.Context())
+	was, err := tenant.FromContext(r.Context())
+	if err != nil {
+		return false
+	}
+	ctx, u, err := identify(p, users, r)
+	if err != nil {
+		return false
+	}
+	is, err := tenant.FromContext(ctx)
+	return err == nil && is == was && u.ID == before.ID && u.Role >= role
+}
+
+// identify returns the user who sent a request, and a context with their tenant.
+func identify(p ext.AuthProvider, users Users, r *http.Request) (context.Context, User, error) {
+	id, err := p.Authenticate(r)
+	if err == nil && (id.Tenant.IsZero() || id.User.IsZero()) {
+		err = ext.ErrUnauthenticated
+	}
+	ctx := tenant.NewContext(r.Context(), id.Tenant)
+	if err != nil {
+		return ctx, User{}, err
+	}
+	u, err := users.ConsoleUser(ctx, id.User)
+	return ctx, u, err
 }
 
 // fail answers with a message for a known error, and logs any other.

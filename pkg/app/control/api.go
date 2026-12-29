@@ -48,6 +48,9 @@ type request struct {
 // created is an answer with the status 201.
 type created struct{ body any }
 
+// streamed means that the answer is out already.
+type streamed struct{}
+
 func (a *App) endpoints(hooks ext.ControlHooks) []endpoint {
 	const viewer, approver, admin = contracts.RoleViewer, contracts.RoleApprover, contracts.RoleAdmin
 	return []endpoint{
@@ -73,6 +76,8 @@ func (a *App) endpoints(hooks ext.ControlHooks) []endpoint {
 
 		{"GET /api/v1/policy", viewer, a.showPolicy},
 		{"POST /api/v1/policy/publish", admin, a.publishPolicy},
+		// A viewer may, because it changes nothing.
+		{"POST /api/v1/policy/simulate", viewer, a.simulate},
 		{"POST /api/v1/policy/rollback", admin, a.rollBackPolicy},
 		{"GET /api/v1/policy/versions", viewer, a.listVersions},
 		{"GET /api/v1/policy/versions/{version}", viewer, a.showVersion},
@@ -89,12 +94,14 @@ func (a *App) endpoints(hooks ext.ControlHooks) []endpoint {
 
 		{"GET /api/v1/audit", viewer, a.listAudit},
 		{"GET /api/v1/audit/verify", viewer, a.verifyAudit},
+		{"GET /api/v1/stream/live", viewer, a.streamLive},
 	}
 }
 
 // addAPI serves the endpoints to users that provider knows. The caller must protect mux from
 // other sites.
 func (a *App) addAPI(mux *http.ServeMux, provider ext.AuthProvider, hooks ext.ControlHooks) {
+	a.auth = provider
 	for _, e := range a.endpoints(hooks) {
 		mux.Handle(e.pattern, login.Require(provider, a.store, a.log, a.serveEndpoint(e)))
 	}
@@ -120,12 +127,13 @@ func (a *App) serveEndpoint(e endpoint) http.Handler {
 			a.fail(w, r, err)
 			return
 		}
-		if r.Method != http.MethodGet {
+		if r.Method != http.MethodGet && e.role > contracts.RoleViewer {
 			a.log.InfoContext(r.Context(), "console_change", "user_id", user.ID, "method", r.Method, "path", r.URL.Path)
 		}
 		switch v := answer.(type) {
 		case nil:
 			httpjson.Reply(w, http.StatusNoContent, nil)
+		case streamed:
 		case created:
 			httpjson.Reply(w, http.StatusCreated, v.body)
 		default:

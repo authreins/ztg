@@ -111,5 +111,6 @@ CROSS JOIN LATERAL (SELECT convert_from(l.payload, 'UTF8')::jsonb AS doc) e
 LEFT JOIN agents a ON a.tenant_id = l.tenant_id AND a.id = (e.doc ->> 'agent_id')::uuid
 LEFT JOIN users u ON u.tenant_id = l.tenant_id AND u.id = (e.doc ->> 'decided_by')::uuid
 WHERE l.tenant_id = sqlc.arg(tenant_id) AND (sqlc.arg(before)::bigint = 0 OR l.seq < sqlc.arg(before)::bigint)
+AND l.seq > sqlc.arg(after)::bigint
 AND (sqlc.arg(agent)::text = '' OR a.slug = sqlc.arg(agent)::text) AND (sqlc.arg(decision)::text = '' OR e.doc ->> 'decision' = sqlc.arg(decision)::text)
 ORDER BY l.seq DESC LIMIT sqlc.arg(max_rows);

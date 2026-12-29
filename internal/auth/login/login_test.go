@@ -221,6 +221,37 @@ func TestRequireFailsClosed(t *testing.T) {
 	}
 }
 
+// TestStillSignedIn changes something about the user while a request runs.
+func TestStillSignedIn(t *testing.T) {
+	good := ext.Identity{Tenant: contracts.NewTenantID(), User: contracts.NewUserID()}
+	approver := User{ID: good.User, Role: contracts.RoleApprover}
+	other := User{ID: contracts.NewUserID(), Role: contracts.RoleAdmin}
+	for name, tc := range map[string]struct {
+		provider fakeProvider
+		store    fakeStore
+		role     contracts.Role
+		want     bool
+	}{
+		"nothing":          {fakeProvider{id: good}, fakeStore{user: approver}, contracts.RoleApprover, true},
+		"signed out":       {fakeProvider{err: ext.ErrUnauthenticated}, fakeStore{user: approver}, contracts.RoleViewer, false},
+		"user was deleted": {fakeProvider{id: good}, fakeStore{err: ErrNoUser}, contracts.RoleViewer, false},
+		"database is down": {fakeProvider{id: good}, fakeStore{err: errors.New("boom")}, contracts.RoleViewer, false},
+		"lower role":       {fakeProvider{id: good}, fakeStore{user: User{ID: good.User, Role: contracts.RoleViewer}}, contracts.RoleApprover, false},
+		"another tenant":   {fakeProvider{id: ext.Identity{Tenant: contracts.NewTenantID(), User: good.User}}, fakeStore{user: approver}, contracts.RoleViewer, false},
+		"another user":     {fakeProvider{id: ext.Identity{Tenant: good.Tenant, User: other.ID}}, fakeStore{user: other}, contracts.RoleViewer, false},
+	} {
+		h := Require(fakeProvider{id: good}, fakeStore{user: approver}, slog.New(slog.DiscardHandler), http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			if got := StillSignedIn(tc.provider, tc.store, r, tc.role); got != tc.want {
+				t.Errorf("%s: StillSignedIn() = %t, want %t", name, got, tc.want)
+			}
+		}))
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), "GET", "/", nil))
+	}
+	if StillSignedIn(fakeProvider{id: good}, fakeStore{user: approver}, httptest.NewRequestWithContext(t.Context(), "GET", "/", nil), 0) {
+		t.Error("a request that nobody has checked counts as signed in")
+	}
+}
+
 // A broken database is a 503 that gives no details, never a sign-in or a wrong password.
 // An unreadable password is an outage, not a wrong password.
 func TestPasswordReadError(t *testing.T) {

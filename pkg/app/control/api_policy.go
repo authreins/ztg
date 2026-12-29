@@ -176,10 +176,6 @@ func (a *App) updateGuardrails(r *request) (any, error) {
 
 // showPolicy compares what is published with the draft, in the words that people read.
 func (a *App) showPolicy(r *request) (any, error) {
-	versions, err := a.store.PolicyVersions(r.Context())
-	if err != nil {
-		return nil, err
-	}
 	agents, err := a.store.Agents(r.Context())
 	if err != nil {
 		return nil, err
@@ -202,45 +198,65 @@ func (a *App) showPolicy(r *request) (any, error) {
 		Agents      []agentView `json:"agents"`
 	}{Changed: true, Agents: []agentView{}}
 
-	next := int64(1)
-	var published, draft *policy.Compiled
-	var active contracts.PolicyBundle
-	if len(versions) > 0 {
-		answer.Active, next = &versions[0], versions[0].Version+1
-		active, published, err = a.openVersion(r, versions[0].Version)
-		if p, ok := errors.AsType[*httpjson.Problem](err); ok {
-			answer.Problem = p.Message
-		} else if err != nil {
-			return nil, err
-		}
+	p, err := a.policies(r)
+	if err != nil {
+		return nil, err
+	}
+	if answer.Active = p.active; p.active != nil {
 		ctx, cancel := r.status()
 		defer cancel()
 		if s, err := a.bus.LatestBundle(ctx, r.tenant); err == nil {
 			b, err := policy.Open(a.keys.Policy.Public().Key(), s)
-			answer.Delivered = err == nil && b.Version >= versions[0].Version
+			answer.Delivered = err == nil && b.Version >= p.active.Version
+		}
+	}
+	answer.Problem = p.problem
+	if p.draft != nil {
+		answer.DraftSHA256 = p.draftBundle.PolicySHA256
+		answer.Changed = !policy.Unchanged(p.draftBundle, p.activeBundle)
+	}
+	for _, agent := range agents {
+		answer.Agents = append(answer.Agents, agentView{agent.ID, agent.Slug, summary(p.published, agent.ID), summary(p.draft, agent.ID)})
+	}
+	return answer, nil
+}
+
+// policies is what is published and what would be published next.
+type policies struct {
+	// active is nil if nothing was published yet.
+	active                    *postgres.PolicyVersion
+	activeBundle, draftBundle contracts.PolicyBundle
+	// published and draft are nil if there is none, or if problem says why it cannot be read.
+	published, draft *policy.Compiled
+	problem          string
+}
+
+func (a *App) policies(r *request) (p policies, err error) {
+	versions, err := a.store.PolicyVersions(r.Context())
+	if err != nil {
+		return p, err
+	}
+	next := int64(1)
+	if len(versions) > 0 {
+		p.active, next = &versions[0], versions[0].Version+1
+		p.activeBundle, p.published, err = a.openVersion(r, versions[0].Version)
+		if problem, ok := errors.AsType[*httpjson.Problem](err); ok {
+			p.problem = problem.Message
+		} else if err != nil {
+			return p, err
 		}
 	}
 	src, err := a.store.Draft(r.Context())
-	var b contracts.PolicyBundle
 	if err == nil {
-		b, err = buildDraft(src, next)
+		p.draftBundle, err = buildDraft(src, next)
 	}
 	if err == nil {
-		draft, err = policy.Compile(b)
+		p.draft, err = policy.Compile(p.draftBundle)
 	}
-	switch {
-	case errors.Is(err, postgres.ErrBadDraft):
-		answer.Problem = err.Error()
-	case err != nil:
-		return nil, err
-	default:
-		answer.DraftSHA256 = b.PolicySHA256
-		answer.Changed = !policy.Unchanged(b, active)
+	if errors.Is(err, postgres.ErrBadDraft) {
+		p.problem, err = err.Error(), nil
 	}
-	for _, agent := range agents {
-		answer.Agents = append(answer.Agents, agentView{agent.ID, agent.Slug, summary(published, agent.ID), summary(draft, agent.ID)})
-	}
-	return answer, nil
+	return p, err
 }
 
 func summary(c *policy.Compiled, agent contracts.AgentID) *policy.Summary {

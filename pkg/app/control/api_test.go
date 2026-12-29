@@ -154,6 +154,8 @@ func (c *console) want(what string, got, want any) {
 // TestEveryRouteChecksTheRole covers the whole table, so a new route cannot forget it.
 func TestEveryRouteChecksTheRole(t *testing.T) {
 	c := newConsole(idleGateway(t))
+	close(c.api.stopping) // or the live stream would not end
+	reading := "POST /api/v1/policy/simulate"
 	approving := map[string]bool{
 		"POST /api/v1/agents/{agent}/tokens/{token}/revoke": true, "POST /api/v1/kill-switches": true,
 		"POST /api/v1/approvals/{approval}/decide": true, "POST /api/v1/calls-in-doubt/{reservation}/reconcile": true,
@@ -166,7 +168,7 @@ func TestEveryRouteChecksTheRole(t *testing.T) {
 			in = body{}
 		}
 		c.refused("nobody", method, path, in, 401, "UNAUTHENTICATED")
-		for user, allowed := range map[string]bool{"viewer": method == "GET", "approver": method == "GET" || approving[e.pattern], "admin": true} {
+		for user, allowed := range map[string]bool{"viewer": method == "GET" || e.pattern == reading, "approver": method == "GET" || e.pattern == reading || approving[e.pattern], "admin": true} {
 			status, out := c.call(user, method, path, in)
 			if status == 403 == allowed {
 				t.Errorf("%s: %s = %d %v, allowed = %t", user, e.pattern, status, out, allowed)

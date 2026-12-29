@@ -160,11 +160,14 @@ func (op *Operation) check(kind string) error {
 // without a profile (nil) is not.
 func (p *Profile) RetrySafe() bool { return p != nil && p.Idempotency.RetrySafe }
 
+// Knows reports whether the profile lists a tool.
+func (p *Profile) Knows(tool string) bool { return p != nil && p.byTool[tool] != nil }
+
 // Operation returns what the profile says about a tool. A tool it does not list, and any
 // tool of a connector without a profile (nil), is an untrusted write that nothing else is
 // known about.
 func (p *Profile) Operation(tool string) Operation {
-	if p != nil && p.byTool[tool] != nil {
+	if p.Knows(tool) {
 		return *p.byTool[tool]
 	}
 	return Operation{Tool: tool, ActionClass: ActionWrite, Untrusted: true}
