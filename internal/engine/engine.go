@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/authreins/ztg/internal/audit"
@@ -78,16 +77,27 @@ type Engine struct {
 	// their PENDING_APPROVAL right away.
 	MaxHeld int
 
-	droppedAudits atomic.Int64
-	taints        sync.Map // taintID to time.Time, see markTaint
+	taints sync.Map // taintID to time.Time, see markTaint
 
-	heldMu sync.Mutex
-	held   map[contracts.TenantID]int
+	countMu sync.Mutex
+	held    map[contracts.TenantID]int
+	dropped map[contracts.TenantID]int64
 }
 
-// DroppedAudits counts the events that could not be queued. Those calls still ran, or were
-// denied anyway.
-func (e *Engine) DroppedAudits() int64 { return e.droppedAudits.Load() }
+// DroppedAudits counts a tenant's events that could not be queued. Those calls still ran, or
+// were denied anyway.
+func (e *Engine) DroppedAudits(tenant contracts.TenantID) int64 {
+	e.countMu.Lock()
+	defer e.countMu.Unlock()
+	return e.dropped[tenant]
+}
+
+// Waiting counts a tenant's calls that wait for a person.
+func (e *Engine) Waiting(tenant contracts.TenantID) int {
+	e.countMu.Lock()
+	defer e.countMu.Unlock()
+	return e.held[tenant]
+}
 
 // Call is one tool call of a verified agent.
 type Call struct {
@@ -376,8 +386,8 @@ func (r *run) await(ctx, hold context.Context) error {
 // holdSlot takes (1) or gives back (-1) one of the tenant's places for waiting calls. It
 // reports false if there is none left.
 func (r *run) holdSlot(n int) bool {
-	r.heldMu.Lock()
-	defer r.heldMu.Unlock()
+	r.countMu.Lock()
+	defer r.countMu.Unlock()
 	if r.held == nil {
 		r.held = map[contracts.TenantID]int{}
 	}
@@ -552,7 +562,12 @@ func (r *run) record(ctx context.Context, status contracts.DenyStatus, state con
 	r.recorded = true
 	if err := r.Bus.AppendAudit(ctx, ev); err != nil {
 		// shortcut: no fallback in-memory ring buffer yet, revisit if dropped events matter.
-		r.droppedAudits.Add(1)
+		r.countMu.Lock()
+		if r.dropped == nil {
+			r.dropped = map[contracts.TenantID]int64{}
+		}
+		r.dropped[a.Tenant]++
+		r.countMu.Unlock()
 		r.Log.Error("audit_dropped", r.logAttrs(err)...)
 		return false
 	}

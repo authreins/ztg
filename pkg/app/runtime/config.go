@@ -22,7 +22,7 @@ type Config struct {
 	AllowPrivateUpstreams bool
 
 	// Only tests set these.
-	pollPause, hold time.Duration
+	pollPause, beatPause, hold time.Duration
 }
 
 // Format hides the Redis password, whatever the verb.

@@ -110,6 +110,7 @@ func (a *App) endpoints(hooks ext.ControlHooks) []endpoint {
 		{"GET /api/v1/audit", viewer, a.listAudit},
 		{"GET /api/v1/audit/verify", viewer, a.verifyAudit},
 		{"GET /api/v1/stream/live", viewer, a.streamLive},
+		{"GET /api/v1/runtimes", viewer, a.listRuntimes},
 	}
 }
 

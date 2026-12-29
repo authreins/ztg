@@ -23,6 +23,7 @@ type (
 	userKind        struct{}
 	reservationKind struct{}
 	approvalKind    struct{}
+	nodeKind        struct{}
 
 	TenantID      = ID[tenantKind]
 	AgentID       = ID[agentKind]
@@ -32,12 +33,14 @@ type (
 	ReservationID = ID[reservationKind]
 	UserID        = ID[userKind]
 	ApprovalID    = ID[approvalKind]
+	NodeID        = ID[nodeKind]
 )
 
 func NewTenantID() TenantID           { return TenantID{uuid.NewV7()} }
 func NewAgentID() AgentID             { return AgentID{uuid.NewV7()} }
 func NewApprovalID() ApprovalID       { return ApprovalID{uuid.NewV7()} }
 func NewAuditID() AuditID             { return AuditID{uuid.NewV7()} }
+func NewNodeID() NodeID               { return NodeID{uuid.NewV7()} }
 func NewPackID() PackID               { return PackID{uuid.NewV7()} }
 func NewReservationID() ReservationID { return ReservationID{uuid.NewV7()} }
 func NewTokenID() TokenID             { return TokenID{uuid.NewV7()} }

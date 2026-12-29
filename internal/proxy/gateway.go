@@ -340,6 +340,13 @@ func (g *Gateway) enter(tenant contracts.TenantID) (leave func()) {
 	}
 }
 
+// Calls counts a tenant's calls that are in progress.
+func (g *Gateway) Calls(tenant contracts.TenantID) int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.busy[tenant]
+}
+
 // patientWriter gives up on a client that does not read its answer.
 type patientWriter struct {
 	http.ResponseWriter

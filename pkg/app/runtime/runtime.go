@@ -86,6 +86,7 @@ func (a *App) serve(ctx context.Context, l net.Listener) error {
 	var wg sync.WaitGroup
 	wg.Go(func() { a.state.follow(ctx) })
 	wg.Go(func() { a.state.poll(ctx, cmp.Or(a.cfg.pollPause, pollPause)) })
+	wg.Go(func() { a.beat(ctx, cmp.Or(a.cfg.beatPause, beatPause)) })
 	defer wg.Wait()
 	defer stop()
 	srv := &http.Server{

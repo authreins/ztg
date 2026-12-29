@@ -376,10 +376,13 @@ func TestAuditQueueDown(t *testing.T) {
 	f.bus.auditErr = ErrCoordUnavailable
 	f.want(f.do("write", OutcomeDone), contracts.StatusAuditUnavailable, "reserve", "send", "audit", "settle RELEASED", "audit")
 	f.log.Reset()
-	before := f.DroppedAudits()
+	before := f.DroppedAudits(f.agent.Tenant)
 	f.want(f.do("read", OutcomeDone), "", "audit", "call")
-	if f.DroppedAudits() != before+1 || !strings.Contains(f.log.String(), "level=ERROR msg=audit_dropped") {
-		t.Errorf("dropped %d, log %s", f.DroppedAudits()-before, f.log.String())
+	if f.DroppedAudits(contracts.NewTenantID()) != 0 {
+		t.Error("another tenant is told of it")
+	}
+	if f.DroppedAudits(f.agent.Tenant) != before+1 || !strings.Contains(f.log.String(), "level=ERROR msg=audit_dropped") {
+		t.Errorf("dropped %d, log %s", f.DroppedAudits(f.agent.Tenant)-before, f.log.String())
 	}
 	f.want(f.do("other", OutcomeDone), contracts.StatusPolicyDenied, "audit")
 	f.bus.reserve = held(contracts.ApprovalPending)
@@ -975,7 +978,8 @@ func TestDispatchHasTheCurrentConnector(t *testing.T) {
 // TestHeldCallsAreLimited makes sure that waiting calls cannot fill a runtime.
 func TestHeldCallsAreLimited(t *testing.T) {
 	f := setup(t)
-	f.held = map[contracts.TenantID]int{contracts.NewTenantID(): 1} // another tenant's
+	other := contracts.NewTenantID()
+	f.held = map[contracts.TenantID]int{other: 3}
 	f.bus.reserve = held(contracts.ApprovalPending)
 	c := f.call("ask")
 	waits := 0
@@ -983,6 +987,9 @@ func TestHeldCallsAreLimited(t *testing.T) {
 	var second Result
 	f.bus.await = func(ctx context.Context) (contracts.Approval, []byte, error) {
 		second = f.Do(t.Context(), c, nil) // MaxHeld is 1, so this one must not wait
+		if mine, others := f.Waiting(c.Agent.Tenant), f.Waiting(other); mine != 1 || others != 3 {
+			t.Errorf("%d calls wait, and %d of the other tenant", mine, others)
+		}
 		<-ctx.Done()
 		return contracts.Approval{}, nil, ctx.Err()
 	}

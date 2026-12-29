@@ -44,7 +44,9 @@ type App struct {
 	// upstream connects to the connectors' servers.
 	upstream *http.Client
 	replica  string
-	handler  http.Handler
+	// singleTenant has the same meaning as in ext.ControlHooks.
+	singleTenant bool
+	handler      http.Handler
 	// auth is who signs users in, for requests that run long enough to be checked again.
 	auth ext.AuthProvider
 	// stopping is closed when the server shuts down, so that open streams end.
@@ -68,7 +70,7 @@ func NewControlApp(ctx context.Context, cfg Config, hooks ext.ControlHooks, log 
 	if err := postgres.Migrate(ctx, cfg.AdminDatabaseURL, passwords, time.Now()); err != nil {
 		return nil, fmt.Errorf("migrate the database: %w", err)
 	}
-	app := &App{cfg: cfg, log: log, sink: hooks.AuditSink, stopping: make(chan struct{})}
+	app := &App{cfg: cfg, log: log, sink: hooks.AuditSink, singleTenant: hooks.SingleTenant, stopping: make(chan struct{})}
 	if app.sink == nil {
 		app.sink = ext.NoopAuditSink{}
 	}

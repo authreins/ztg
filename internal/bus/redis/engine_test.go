@@ -321,8 +321,8 @@ func TestEngineWithoutRedis(t *testing.T) {
 	read.Tool = "list_refunds"
 	r, _ = f.do(read, engine.OutcomeDone)
 	f.want(r, "")
-	if f.calls.Load() != 1 || f.DroppedAudits() == 0 {
-		t.Errorf("%d reads went out, %d events counted as dropped", f.calls.Load(), f.DroppedAudits())
+	if f.calls.Load() != 1 || f.DroppedAudits(f.tenant) == 0 {
+		t.Errorf("%d reads went out, %d events counted as dropped", f.calls.Load(), f.DroppedAudits(f.tenant))
 	}
 	if _, err := down.KillSwitches(t.Context(), f.tenant); !errors.Is(err, engine.ErrCoordUnavailable) {
 		t.Errorf("KillSwitches = %v", err)
