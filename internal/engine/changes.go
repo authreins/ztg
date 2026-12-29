@@ -29,6 +29,12 @@ type KillSwitch struct {
 	On     bool   `json:"on"`
 }
 
+// SwitchChange is a kill-switch with the outbox ID of its last change, which orders changes.
+type SwitchChange struct {
+	KillSwitch
+	Version int64
+}
+
 // Target is what a kill-switch stops. The zero value is invalid, so forgetting to set it
 // never means the whole tenant.
 type Target struct {

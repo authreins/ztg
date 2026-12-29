@@ -1,6 +1,9 @@
 -- Moves a reservation to a.to and returns the state it is in afterwards. Once a call is in
 -- doubt, only a.reconcile can release it: a retry that is refused may just mean that the
 -- first attempt went through.
+--
+-- It waits for a restore, which could otherwise bring the call back as one in doubt.
+if not ready() then return { 'UNINITIALIZED' } end
 local r = redis.call('HMGET', res_key(a.id), 'state', 'sent')
 local state, sent = r[1], r[2]
 

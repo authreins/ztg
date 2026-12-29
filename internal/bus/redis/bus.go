@@ -43,6 +43,7 @@ var (
 	revokeScript  = script("revoke")
 	decideScript  = script("decide")
 	bundleScript  = script("bundle")
+	restoreScript = script("restore")
 )
 
 // Bus is the state that all runtimes and ztg-control share. Every change to a tenant's
@@ -112,6 +113,8 @@ type args struct {
 	SHA       string     `json:"sha,omitempty"`
 	Lease     int64      `json:"lease,omitempty"`
 	Bundle    string     `json:"bundle,omitempty"`
+	Calls     []pastArg  `json:"calls,omitempty"`
+	Done      bool       `json:"done"`
 }
 
 func (b *Bus) run(ctx context.Context, s *goredis.Script, tenant contracts.TenantID, a args) ([]string, error) {

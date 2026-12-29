@@ -103,5 +103,22 @@ type SendRequest struct {
 	Timeout time.Duration
 }
 
+// PastCall is a sent call that Redis must know about again after it lost its data.
+type PastCall struct {
+	ID         contracts.ReservationID
+	AuditID    contracts.AuditID
+	Agent      contracts.AgentID
+	Connector  string
+	Tool       string
+	ArgsSHA256 string
+	Write      bool
+	Amount     *contracts.Cents
+	// Quotas are the ones it counts against, as in contracts.Reservation.
+	Quotas map[string]int64
+	// State is StateCommitted or StateInDoubt.
+	State  contracts.ReservationState
+	SentAt time.Time
+}
+
 // IdempotencyKey is the key that the vendor sees for a reservation.
 func IdempotencyKey(id contracts.ReservationID) string { return "ztg_res_" + id.String() }

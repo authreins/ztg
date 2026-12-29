@@ -70,6 +70,23 @@ func (q *Queries) DecideTicket(ctx context.Context, arg DecideTicketParams) (Dec
 	return i, err
 }
 
+const getActivePolicy = `-- name: GetActivePolicy :one
+SELECT v.payload, v.signature FROM tenant_policy_state s
+JOIN policy_versions v ON v.tenant_id = s.tenant_id AND v.version = s.active_version WHERE s.tenant_id = $1
+`
+
+type GetActivePolicyRow struct {
+	Payload   []byte
+	Signature []byte
+}
+
+func (q *Queries) GetActivePolicy(ctx context.Context, tenantID contracts.TenantID) (GetActivePolicyRow, error) {
+	row := q.db.QueryRow(ctx, getActivePolicy, tenantID)
+	var i GetActivePolicyRow
+	err := row.Scan(&i.Payload, &i.Signature)
+	return i, err
+}
+
 const insertAuditHead = `-- name: InsertAuditHead :exec
 INSERT INTO audit_heads (tenant_id) VALUES ($1)
 `
@@ -115,8 +132,8 @@ func (q *Queries) InsertAuditLog(ctx context.Context, arg InsertAuditLogParams) 
 	return result.RowsAffected(), nil
 }
 
-const insertOutboxEvent = `-- name: InsertOutboxEvent :exec
-INSERT INTO outbox_events (tenant_id, topic, payload) VALUES ($1, $2, $3)
+const insertOutboxEvent = `-- name: InsertOutboxEvent :one
+INSERT INTO outbox_events (tenant_id, topic, payload) VALUES ($1, $2, $3) RETURNING id
 `
 
 type InsertOutboxEventParams struct {
@@ -125,9 +142,11 @@ type InsertOutboxEventParams struct {
 	Payload  []byte
 }
 
-func (q *Queries) InsertOutboxEvent(ctx context.Context, arg InsertOutboxEventParams) error {
-	_, err := q.db.Exec(ctx, insertOutboxEvent, arg.TenantID, arg.Topic, arg.Payload)
-	return err
+func (q *Queries) InsertOutboxEvent(ctx context.Context, arg InsertOutboxEventParams) (int64, error) {
+	row := q.db.QueryRow(ctx, insertOutboxEvent, arg.TenantID, arg.Topic, arg.Payload)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
 }
 
 const insertPolicyState = `-- name: InsertPolicyState :exec
@@ -165,12 +184,9 @@ func (q *Queries) InsertPolicyVersion(ctx context.Context, arg InsertPolicyVersi
 	return err
 }
 
-const insertRevocation = `-- name: InsertRevocation :execrows
-INSERT INTO revocations (tenant_id, id, scope, agent_id, token_id, reason)
-SELECT $1, uuidv7(), $2, $3, $4, $5
-WHERE NOT EXISTS (
-    SELECT 1 FROM revocations r WHERE r.tenant_id = $1 AND r.scope = $2 AND r.lifted_at IS NULL
-    AND r.agent_id IS NOT DISTINCT FROM $3 AND r.token_id IS NOT DISTINCT FROM $4)
+const insertRevocation = `-- name: InsertRevocation :exec
+INSERT INTO revocations (tenant_id, id, scope, agent_id, token_id, reason, version)
+VALUES ($1, uuidv7(), $2, $3, $4, $5, $6)
 `
 
 type InsertRevocationParams struct {
@@ -179,20 +195,19 @@ type InsertRevocationParams struct {
 	AgentID  *contracts.AgentID
 	TokenID  *string
 	Reason   string
+	Version  int64
 }
 
-func (q *Queries) InsertRevocation(ctx context.Context, arg InsertRevocationParams) (int64, error) {
-	result, err := q.db.Exec(ctx, insertRevocation,
+func (q *Queries) InsertRevocation(ctx context.Context, arg InsertRevocationParams) error {
+	_, err := q.db.Exec(ctx, insertRevocation,
 		arg.TenantID,
 		arg.Scope,
 		arg.AgentID,
 		arg.TokenID,
 		arg.Reason,
+		arg.Version,
 	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+	return err
 }
 
 const insertTemplateCopy = `-- name: InsertTemplateCopy :exec
@@ -231,7 +246,7 @@ type InsertTenantParams struct {
 }
 
 // Every tenant query names its tenant, although row-level security already limits it.
-// The two relay queries at the end run as ztg_outbox_relay, across all tenants.
+// The three relay queries at the end run as ztg_outbox_relay, across all tenants.
 func (q *Queries) InsertTenant(ctx context.Context, arg InsertTenantParams) error {
 	_, err := q.db.Exec(ctx, insertTenant, arg.ID, arg.Slug, arg.Name)
 	return err
@@ -272,23 +287,50 @@ func (q *Queries) InsertTicket(ctx context.Context, arg InsertTicketParams) erro
 	return err
 }
 
-const liftRevocation = `-- name: LiftRevocation :execrows
-UPDATE revocations SET lifted_at = now()
-WHERE tenant_id = $1 AND scope = $2 AND agent_id IS NOT DISTINCT FROM $3 AND lifted_at IS NULL
+const isRevoked = `-- name: IsRevoked :one
+SELECT EXISTS (SELECT 1 FROM revocations WHERE tenant_id = $1 AND scope = $2 AND lifted_at IS NULL
+    AND agent_id IS NOT DISTINCT FROM $3 AND token_id IS NOT DISTINCT FROM $4)
+`
+
+type IsRevokedParams struct {
+	TenantID contracts.TenantID
+	Scope    string
+	AgentID  *contracts.AgentID
+	TokenID  *string
+}
+
+func (q *Queries) IsRevoked(ctx context.Context, arg IsRevokedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, isRevoked,
+		arg.TenantID,
+		arg.Scope,
+		arg.AgentID,
+		arg.TokenID,
+	)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const liftRevocation = `-- name: LiftRevocation :exec
+UPDATE revocations SET lifted_at = now(), version = $1
+WHERE tenant_id = $2 AND scope = $3 AND agent_id IS NOT DISTINCT FROM $4 AND lifted_at IS NULL
 `
 
 type LiftRevocationParams struct {
+	Version  int64
 	TenantID contracts.TenantID
 	Scope    string
 	AgentID  *contracts.AgentID
 }
 
-func (q *Queries) LiftRevocation(ctx context.Context, arg LiftRevocationParams) (int64, error) {
-	result, err := q.db.Exec(ctx, liftRevocation, arg.TenantID, arg.Scope, arg.AgentID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+func (q *Queries) LiftRevocation(ctx context.Context, arg LiftRevocationParams) error {
+	_, err := q.db.Exec(ctx, liftRevocation,
+		arg.Version,
+		arg.TenantID,
+		arg.Scope,
+		arg.AgentID,
+	)
+	return err
 }
 
 const listAuditLogs = `-- name: ListAuditLogs :many
@@ -329,6 +371,210 @@ func (q *Queries) ListAuditLogs(ctx context.Context, arg ListAuditLogsParams) ([
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listOpenReservations = `-- name: ListOpenReservations :many
+SELECT id, created_at, (sent_at IS NOT NULL)::boolean AS sent FROM quota_reservations
+WHERE tenant_id = $1 AND state = 'RESERVED' AND updated_at <= $2 ORDER BY updated_at
+`
+
+type ListOpenReservationsParams struct {
+	TenantID contracts.TenantID
+	Before   time.Time
+}
+
+type ListOpenReservationsRow struct {
+	ID        contracts.ReservationID
+	CreatedAt time.Time
+	Sent      bool
+}
+
+func (q *Queries) ListOpenReservations(ctx context.Context, arg ListOpenReservationsParams) ([]ListOpenReservationsRow, error) {
+	rows, err := q.db.Query(ctx, listOpenReservations, arg.TenantID, arg.Before)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListOpenReservationsRow
+	for rows.Next() {
+		var i ListOpenReservationsRow
+		if err := rows.Scan(&i.ID, &i.CreatedAt, &i.Sent); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPastCalls = `-- name: ListPastCalls :many
+SELECT id, audit_id, agent_id, connector, tool_name, args_sha256, is_write, amount_cents, quotas, state, sent_at FROM quota_reservations r
+WHERE tenant_id = $1 AND state IN ('COMMITTED', 'IN_DOUBT')
+AND sent_at > now() - make_interval(secs => GREATEST(
+    CASE WHEN state = 'IN_DOUBT' THEN 86400 ELSE 0 END, (SELECT max(q.value::bigint) FROM jsonb_each_text(r.quotas) q)))
+ORDER BY sent_at
+`
+
+type ListPastCallsRow struct {
+	ID          contracts.ReservationID
+	AuditID     contracts.AuditID
+	AgentID     contracts.AgentID
+	Connector   string
+	ToolName    string
+	ArgsSha256  string
+	IsWrite     bool
+	AmountCents *contracts.Cents
+	Quotas      []byte
+	State       string
+	SentAt      *time.Time
+}
+
+// The calls that still count against a quota, and those in doubt, which block an identical
+// call for at least a day.
+func (q *Queries) ListPastCalls(ctx context.Context, tenantID contracts.TenantID) ([]ListPastCallsRow, error) {
+	rows, err := q.db.Query(ctx, listPastCalls, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListPastCallsRow
+	for rows.Next() {
+		var i ListPastCallsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.AuditID,
+			&i.AgentID,
+			&i.Connector,
+			&i.ToolName,
+			&i.ArgsSha256,
+			&i.IsWrite,
+			&i.AmountCents,
+			&i.Quotas,
+			&i.State,
+			&i.SentAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRecentCallers = `-- name: ListRecentCallers :many
+SELECT DISTINCT (convert_from(payload, 'UTF8')::jsonb ->> 'agent_id')::text AS agent_id, COALESCE(convert_from(payload, 'UTF8')::jsonb ->> 'human_sub', '')::text AS human_sub
+FROM audit_logs WHERE tenant_id = $1 AND occurred_at > $2
+`
+
+type ListRecentCallersParams struct {
+	TenantID contracts.TenantID
+	Since    time.Time
+}
+
+type ListRecentCallersRow struct {
+	AgentID  string
+	HumanSub string
+}
+
+func (q *Queries) ListRecentCallers(ctx context.Context, arg ListRecentCallersParams) ([]ListRecentCallersRow, error) {
+	rows, err := q.db.Query(ctx, listRecentCallers, arg.TenantID, arg.Since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListRecentCallersRow
+	for rows.Next() {
+		var i ListRecentCallersRow
+		if err := rows.Scan(&i.AgentID, &i.HumanSub); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSwitches = `-- name: ListSwitches :many
+SELECT scope, agent_id, token_id, version, is_on FROM (
+    SELECT DISTINCT ON (scope, agent_id, token_id) scope, agent_id, token_id, version, (lifted_at IS NULL)::boolean AS is_on FROM revocations
+    WHERE tenant_id = $1 AND (scope <> 'token' OR created_at > now() - interval '91 days')
+    ORDER BY scope, agent_id, token_id, version DESC
+) last ORDER BY version
+`
+
+type ListSwitchesRow struct {
+	Scope   string
+	AgentID *contracts.AgentID
+	TokenID *string
+	Version int64
+	IsOn    bool
+}
+
+// The last change of every switch, oldest first. A token lives for at most 90 days, so older
+// revocations of tokens do not matter anymore.
+func (q *Queries) ListSwitches(ctx context.Context, tenantID contracts.TenantID) ([]ListSwitchesRow, error) {
+	rows, err := q.db.Query(ctx, listSwitches, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListSwitchesRow
+	for rows.Next() {
+		var i ListSwitchesRow
+		if err := rows.Scan(
+			&i.Scope,
+			&i.AgentID,
+			&i.TokenID,
+			&i.Version,
+			&i.IsOn,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTenants = `-- name: ListTenants :many
+WITH RECURSIVE t AS (
+    (SELECT o.tenant_id FROM outbox_events o ORDER BY o.tenant_id LIMIT 1)
+    UNION ALL
+    SELECT (SELECT o.tenant_id FROM outbox_events o WHERE o.tenant_id > t.tenant_id ORDER BY o.tenant_id LIMIT 1) FROM t WHERE t.tenant_id IS NOT NULL
+)
+SELECT t.tenant_id FROM t WHERE t.tenant_id IS NOT NULL
+`
+
+// Hops from one tenant to the next in the index, instead of reading every event.
+//
+// shortcut: a tenant without any event has nothing to restore, so it is left out. Revisit
+// when published events get deleted.
+func (q *Queries) ListTenants(ctx context.Context) ([]contracts.TenantID, error) {
+	rows, err := q.db.Query(ctx, listTenants)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []contracts.TenantID
+	for rows.Next() {
+		var tenant_id contracts.TenantID
+		if err := rows.Scan(&tenant_id); err != nil {
+			return nil, err
+		}
+		items = append(items, tenant_id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -433,26 +679,6 @@ func (q *Queries) ReconcileReservation(ctx context.Context, arg ReconcileReserva
 	return result.RowsAffected(), nil
 }
 
-const releaseReservation = `-- name: ReleaseReservation :exec
-WITH released AS (
-    UPDATE quota_reservations r SET state = 'RELEASED', updated_at = now()
-    WHERE r.tenant_id = $1 AND r.id = $2 AND r.state = 'RESERVED'
-)
-UPDATE hitl_tickets t SET status = 'EXPIRED'
-WHERE t.tenant_id = $1 AND t.reservation_id = $2 AND t.status IN ('PENDING', 'APPROVED')
-`
-
-type ReleaseReservationParams struct {
-	TenantID contracts.TenantID
-	ID       contracts.ReservationID
-}
-
-// Only for a call that was never sent, so its approval, if any, was not used either.
-func (q *Queries) ReleaseReservation(ctx context.Context, arg ReleaseReservationParams) error {
-	_, err := q.db.Exec(ctx, releaseReservation, arg.TenantID, arg.ID)
-	return err
-}
-
 const setActiveVersion = `-- name: SetActiveVersion :exec
 UPDATE tenant_policy_state SET active_version = $2 WHERE tenant_id = $1
 `
@@ -479,6 +705,30 @@ type SetAuditHeadParams struct {
 
 func (q *Queries) SetAuditHead(ctx context.Context, arg SetAuditHeadParams) error {
 	_, err := q.db.Exec(ctx, setAuditHead, arg.TenantID, arg.Seq, arg.RowHash)
+	return err
+}
+
+const settleReservation = `-- name: SettleReservation :exec
+WITH settled AS (
+    UPDATE quota_reservations r SET state = $1::text, updated_at = now(),
+        sent_at = CASE WHEN $1::text = 'RELEASED' THEN r.sent_at ELSE COALESCE(r.sent_at, now()) END
+    WHERE r.tenant_id = $2 AND r.id = $3 AND r.state = 'RESERVED'
+)
+UPDATE hitl_tickets t SET status = CASE WHEN $1::text = 'RELEASED' THEN 'EXPIRED' ELSE 'CONSUMED' END
+WHERE t.tenant_id = $2 AND t.reservation_id = $3
+AND (t.status = 'APPROVED' OR t.status = 'PENDING' AND $1::text = 'RELEASED')
+`
+
+type SettleReservationParams struct {
+	State    string
+	TenantID contracts.TenantID
+	ID       contracts.ReservationID
+}
+
+// Takes over what became of a call from Redis, unless an audit event has told already. The
+// time of sending is a guess if the event about it got lost.
+func (q *Queries) SettleReservation(ctx context.Context, arg SettleReservationParams) error {
+	_, err := q.db.Exec(ctx, settleReservation, arg.State, arg.TenantID, arg.ID)
 	return err
 }
 

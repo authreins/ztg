@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"time"
 
 	"github.com/authreins/ztg/internal/auth"
 	"github.com/authreins/ztg/internal/bus/redis"
@@ -22,7 +23,9 @@ type Config struct {
 	RedisURL         string
 	MasterKey        []byte
 
-	bcryptCost int // only tests set it
+	// Only tests set these.
+	bcryptCost    int
+	maintainPause time.Duration
 }
 
 // Format hides the secrets, whatever the verb.

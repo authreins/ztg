@@ -24,6 +24,10 @@ sql:
             go_type: github.com/authreins/ztg/pkg/contracts.AgentID
           - column: quota_reservations.amount_cents
             go_type: { import: github.com/authreins/ztg/pkg/contracts, type: Cents, pointer: true }
+          - column: quota_reservations.created_at
+            go_type: time.Time
+          - column: quota_reservations.updated_at
+            go_type: time.Time
           - column: quota_reservations.sent_at
             go_type: { import: time, type: Time, pointer: true }
           - column: hitl_tickets.id

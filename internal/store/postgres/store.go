@@ -31,6 +31,8 @@ var (
 	// ErrPermanent means a kill-switch cannot be turned off again.
 	ErrPermanent  = errors.New("a revoked token cannot be restored")
 	ErrPackExists = errors.New("a policy pack with this name already exists")
+	// ErrNoPolicy means the tenant has never published a policy.
+	ErrNoPolicy = errors.New("no policy is published")
 	// ErrUnsafeRole means the connection would ignore row-level security.
 	ErrUnsafeRole = errors.New("database role bypasses row-level security")
 )
@@ -166,10 +168,6 @@ func (s *Store) PublishPolicy(ctx context.Context, build func(q *sqlcgen.Queries
 		if b.TenantID != id || b.Version != version {
 			return fmt.Errorf("policy bundle is for tenant %s version %d, expected %s version %d", b.TenantID, b.Version, id, version)
 		}
-		event, err := json.Marshal(signed)
-		if err != nil {
-			return fmt.Errorf("encode signed bundle: %w", err)
-		}
 		if err := q.InsertPolicyVersion(ctx, sqlcgen.InsertPolicyVersionParams{
 			TenantID: id, Version: version, PolicySha256: b.PolicySHA256,
 			Payload: signed.Payload, Signature: signed.Signature, Kid: kid,
@@ -179,10 +177,8 @@ func (s *Store) PublishPolicy(ctx context.Context, build func(q *sqlcgen.Queries
 		if err := q.SetActiveVersion(ctx, sqlcgen.SetActiveVersionParams{TenantID: id, ActiveVersion: version}); err != nil {
 			return fmt.Errorf("activate policy version: %w", err)
 		}
-		if err := q.InsertOutboxEvent(ctx, sqlcgen.InsertOutboxEventParams{TenantID: id, Topic: engine.TopicPolicy, Payload: event}); err != nil {
-			return fmt.Errorf("queue policy version: %w", err)
-		}
-		return nil
+		_, err = queue(ctx, q, id, engine.TopicPolicy, signed)
+		return err
 	})
 	if err != nil {
 		return 0, err
@@ -299,7 +295,8 @@ func (s *Store) DecideApproval(ctx context.Context, key auth.SigningKey, id cont
 				return err
 			}
 		}
-		return queue(ctx, q, tenantID, engine.TopicApproval, d)
+		_, err = queue(ctx, q, tenantID, engine.TopicApproval, d)
+		return err
 	})
 }
 
@@ -326,32 +323,40 @@ func (s *Store) SetKillSwitch(ctx context.Context, k engine.KillSwitch, reason s
 		if _, err := q.LockPolicyState(ctx, id); err != nil {
 			return fmt.Errorf("lock policy state: %w", err)
 		}
-		var changed int64
-		var err error
+		revoked, err := q.IsRevoked(ctx, sqlcgen.IsRevokedParams{TenantID: id, Scope: k.Target.Scope, AgentID: agent, TokenID: token})
+		if err != nil {
+			return fmt.Errorf("read kill-switch: %w", err)
+		}
+		if revoked == k.On {
+			return nil
+		}
+		version, err := queue(ctx, q, id, engine.TopicKillSwitch, k)
+		if err != nil {
+			return err
+		}
 		if k.On {
-			changed, err = q.InsertRevocation(ctx, sqlcgen.InsertRevocationParams{TenantID: id, Scope: k.Target.Scope, AgentID: agent, TokenID: token, Reason: reason})
+			err = q.InsertRevocation(ctx, sqlcgen.InsertRevocationParams{TenantID: id, Scope: k.Target.Scope, AgentID: agent, TokenID: token, Reason: reason, Version: version})
 		} else {
-			changed, err = q.LiftRevocation(ctx, sqlcgen.LiftRevocationParams{TenantID: id, Scope: k.Target.Scope, AgentID: agent})
+			err = q.LiftRevocation(ctx, sqlcgen.LiftRevocationParams{TenantID: id, Scope: k.Target.Scope, AgentID: agent, Version: version})
 		}
 		if err != nil {
 			return fmt.Errorf("save kill-switch: %w", err)
 		}
-		if changed == 0 {
-			return nil
-		}
-		return queue(ctx, q, id, engine.TopicKillSwitch, k)
+		return nil
 	})
 }
 
-func queue(ctx context.Context, q *sqlcgen.Queries, id contracts.TenantID, topic string, change any) error {
+// queue returns the event's ID, which orders the changes of a tenant.
+func queue(ctx context.Context, q *sqlcgen.Queries, id contracts.TenantID, topic string, change any) (int64, error) {
 	payload, err := json.Marshal(change)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	if err := q.InsertOutboxEvent(ctx, sqlcgen.InsertOutboxEventParams{TenantID: id, Topic: topic, Payload: payload}); err != nil {
-		return fmt.Errorf("queue %s change: %w", topic, err)
+	event, err := q.InsertOutboxEvent(ctx, sqlcgen.InsertOutboxEventParams{TenantID: id, Topic: topic, Payload: payload})
+	if err != nil {
+		return 0, fmt.Errorf("queue %s change: %w", topic, err)
 	}
-	return nil
+	return event, nil
 }
 
 // ReconcileReservation ends a call in doubt, once someone has found out whether it
@@ -373,20 +378,8 @@ func (s *Store) ReconcileReservation(ctx context.Context, id contracts.Reservati
 		if n == 0 {
 			return ErrNotInDoubt
 		}
-		return queue(ctx, q, tenantID, engine.TopicReservation, r)
-	})
-}
-
-// SaveReleased records that a kill-switch has given back the budget of calls which were
-// waiting to be sent, and closes their approvals. Calls that went out are left alone.
-func (s *Store) SaveReleased(ctx context.Context, ids []contracts.ReservationID) error {
-	return s.InTenant(ctx, func(tenantID contracts.TenantID, q *sqlcgen.Queries) error {
-		for _, id := range ids {
-			if err := q.ReleaseReservation(ctx, sqlcgen.ReleaseReservationParams{TenantID: tenantID, ID: id}); err != nil {
-				return fmt.Errorf("release reservation: %w", err)
-			}
-		}
-		return nil
+		_, err = queue(ctx, q, tenantID, engine.TopicReservation, r)
+		return err
 	})
 }
 

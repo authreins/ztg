@@ -89,11 +89,11 @@ func TestGrants(t *testing.T) {
 		"ztg_app connectors DELETE INSERT SELECT UPDATE",
 		"ztg_app hitl_tickets INSERT SELECT UPDATE",
 		"ztg_app login_attempts DELETE INSERT SELECT UPDATE",
-		"ztg_app outbox_events INSERT",
+		"ztg_app outbox_events INSERT SELECT(id)",
 		"ztg_app policy_packs DELETE INSERT SELECT UPDATE",
 		"ztg_app policy_versions INSERT SELECT",
 		"ztg_app quota_reservations INSERT SELECT UPDATE",
-		"ztg_app revocations INSERT SELECT UPDATE(lifted_at)",
+		"ztg_app revocations INSERT SELECT UPDATE(lifted_at,version)",
 		"ztg_app sessions DELETE INSERT SELECT",
 		"ztg_app tenant_policy_state INSERT SELECT UPDATE",
 		"ztg_app tenants INSERT SELECT UPDATE(name,status)",
@@ -193,11 +193,11 @@ func TestSchemaRefusesBadRows(t *testing.T) {
 		{
 			"revocation of another tenant's agent",
 			`WITH x AS (INSERT INTO agents (tenant_id, id, slug, name, caller_mode) VALUES ($1, '0190a000-0000-7000-8000-0000000000aa', 'x', 'x', 'autonomous'))
-			INSERT INTO revocations (tenant_id, id, scope, agent_id) VALUES ($2, gen_random_uuid(), 'agent', '0190a000-0000-7000-8000-0000000000aa')`,
+			INSERT INTO revocations (tenant_id, id, scope, agent_id, version) VALUES ($2, gen_random_uuid(), 'agent', '0190a000-0000-7000-8000-0000000000aa', 1)`,
 			[]any{a, b}, fkFailed,
 		},
-		{"agent revocation without an agent", `INSERT INTO revocations (tenant_id, id, scope) VALUES ($1, gen_random_uuid(), 'agent')`, []any{a}, checkFailed},
-		{"tenant revocation", `INSERT INTO revocations (tenant_id, id, scope) VALUES ($1, gen_random_uuid(), 'tenant')`, []any{a}, ""},
+		{"agent revocation without an agent", `INSERT INTO revocations (tenant_id, id, scope, version) VALUES ($1, gen_random_uuid(), 'agent', 1)`, []any{a}, checkFailed},
+		{"tenant revocation", `INSERT INTO revocations (tenant_id, id, scope, version) VALUES ($1, gen_random_uuid(), 'tenant', 1)`, []any{a}, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -364,7 +364,7 @@ func TestTenantIsolation(t *testing.T) {
 				`INSERT INTO policy_versions (tenant_id, version, policy_sha256, payload, signature, kid) VALUES ($1, 1, repeat('0', 64), '', sha512(''), 'k')`,
 				`INSERT INTO outbox_events (tenant_id, topic, payload, published_at) VALUES ($1, 'policy', '', now())`,
 				`INSERT INTO hitl_tickets (tenant_id, id, agent_id, connector, tool_name, args_sha256, reservation_id, expires_at) VALUES ($1, $1, $1, 'c', 't', repeat('0', 64), $1, now())`,
-				`INSERT INTO revocations (tenant_id, id, scope) VALUES ($1, $1, 'tenant')`,
+				`INSERT INTO revocations (tenant_id, id, scope, version) VALUES ($1, $1, 'tenant', 1)`,
 				`INSERT INTO quota_reservations (tenant_id, id, audit_id, agent_id, connector, tool_name, args_sha256, is_write, quotas, state) VALUES ($1, $1, $1, $1, 'c', 't', repeat('0', 64), true, '{}', 'RESERVED')`,
 				`INSERT INTO audit_logs (tenant_id, event_id, occurred_at, seq, prev_hash, row_hash, payload, row_sig, kid) VALUES ($1, $1, '2026-12-28', 1, sha256(''), sha256(''), '', sha512(''), 'k')`,
 			} {

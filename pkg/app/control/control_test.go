@@ -67,7 +67,7 @@ func newConfig(t *testing.T) Config {
 		ListenAddr: "127.0.0.1:0", PublicURL: "http://localhost:3000",
 		// The other tests give the roles this password too, and the roles are shared.
 		AdminDatabaseURL: u.String(), DatabasePassword: "ztg_dev_only", MasterKey: bytes.Repeat([]byte{7}, 32),
-		RedisURL: testRedisURL, bcryptCost: bcrypt.MinCost,
+		RedisURL: testRedisURL, bcryptCost: bcrypt.MinCost, maintainPause: 50 * time.Millisecond,
 	}
 }
 

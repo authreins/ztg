@@ -32,7 +32,9 @@ name: p
 connector: shop
 rules:
   - {id: pay, category: hitl_escalation, effect: REQUIRE_APPROVAL, tools: [pay]}
-  - {id: grant, category: access_surface, effect: ALLOW, tools: [pay]}
+  - {id: grant, category: access_surface, effect: ALLOW, tools: [pay, buy]}
+quotas:
+  - {id: rate, tools: [buy], window: 24h, max_calls: 3}
 `
 
 // gateway is a running ztg-control with one tenant, agent and approver.
@@ -68,17 +70,38 @@ func (l *lockedBuffer) String() string {
 
 func newGateway(t *testing.T, cfg Config, hooks ext.ControlHooks) *gateway {
 	t.Helper()
-	g := &gateway{T: t, cfg: cfg, agent: contracts.NewAgentID(), token: contracts.NewTokenID(), user: contracts.NewUserID(), logs: &lockedBuffer{}}
+	g := &gateway{T: t, cfg: cfg, logs: &lockedBuffer{}}
 	g.app = g.replica(hooks)
-	found, err := g.app.store.LookupTenant(t.Context(), defaultSlug)
+	g.fill()
+	return g
+}
+
+// idleGateway does not run, so a test can call the workers itself.
+func idleGateway(t *testing.T) *gateway {
+	t.Helper()
+	g := &gateway{T: t, cfg: newConfig(t), logs: &lockedBuffer{}}
+	var err error
+	if g.app, err = NewControlApp(t.Context(), g.cfg, ext.Defaults().Control, slog.New(slog.NewTextHandler(g.logs, nil))); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(g.app.Close)
+	g.fill()
+	return g
+}
+
+// fill adds an agent and a user to the default tenant.
+func (g *gateway) fill() {
+	g.Helper()
+	g.agent, g.token, g.user = contracts.NewAgentID(), contracts.NewTokenID(), contracts.NewUserID()
+	found, err := g.app.store.LookupTenant(g.Context(), defaultSlug)
 	if err != nil {
-		t.Fatal(err)
+		g.Fatal(err)
 	}
-	g.id, g.ctx = found.ID, tenant.NewContext(t.Context(), found.ID)
-	if g.admin, err = pgx.Connect(t.Context(), cfg.AdminDatabaseURL); err != nil {
-		t.Fatal(err)
+	g.id, g.ctx = found.ID, tenant.NewContext(g.Context(), found.ID)
+	if g.admin, err = pgx.Connect(g.Context(), g.cfg.AdminDatabaseURL); err != nil {
+		g.Fatal(err)
 	}
-	t.Cleanup(func() { _ = g.admin.Close(context.Background()) })
+	g.Cleanup(func() { _ = g.admin.Close(context.Background()) })
 	for _, sql := range []string{
 		`INSERT INTO agents (tenant_id, id, slug, name, caller_mode) VALUES ($1, $2, 'a', 'a', 'autonomous')`,
 		`INSERT INTO users (tenant_id, id, email, role) VALUES ($1, $2, 'a@example.com', 'approver')`,
@@ -87,14 +110,20 @@ func newGateway(t *testing.T, cfg Config, hooks ext.ControlHooks) *gateway {
 		if strings.Contains(sql, "users") {
 			id = g.user
 		}
-		if _, err := g.admin.Exec(t.Context(), sql, g.id, id); err != nil {
-			t.Fatal(err)
+		if _, err := g.admin.Exec(g.Context(), sql, g.id, id); err != nil {
+			g.Fatal(err)
 		}
 	}
-	if err := testRedis(t).Set(t.Context(), "ztg:{"+g.id.String()+"}:coord:ready", "1", 0).Err(); err != nil {
-		t.Fatalf("Redis is needed (`make dev-up`): %v", err)
-	}
-	return g
+}
+
+// ready publishes a policy and waits until the tenant can be used.
+func (g *gateway) ready() {
+	g.Helper()
+	g.publish(time.Hour)
+	g.eventually("Redis is ready (it is needed: `make dev-up`)", func() bool {
+		ok, err := g.app.bus.Ready(g.Context(), g.id)
+		return err == nil && ok
+	})
 }
 
 // replica runs until the test ends.
@@ -134,7 +163,7 @@ func (g *gateway) query(sql string, args ...any) string {
 	return s
 }
 
-func (g *gateway) publish() {
+func (g *gateway) publish(lease time.Duration) {
 	g.Helper()
 	doc, err := policy.ParsePack([]byte(payPack))
 	if err != nil {
@@ -145,7 +174,7 @@ func (g *gateway) publish() {
 		g.Fatal(err)
 	}
 	if _, err := g.app.store.PublishPolicy(g.ctx, func(_ *sqlcgen.Queries, version int64) (contracts.SignedBundle, string, error) {
-		b, err := policy.Build(policy.Source{TenantID: g.id, Version: version, IssuedAt: time.Now(), Lease: time.Hour, Agents: []policy.AgentSource{
+		b, err := policy.Build(policy.Source{TenantID: g.id, Version: version, IssuedAt: time.Now(), Lease: lease, Agents: []policy.AgentSource{
 			{ID: g.agent, Slug: "a", CallerMode: contracts.CallerAutonomous, Packs: []*policy.Document{doc}},
 		}})
 		if err != nil {
@@ -226,7 +255,7 @@ func (g *gateway) chain() int {
 // the audit events back.
 func TestApprovalFromEndToEnd(t *testing.T) {
 	g := newGateway(t, newConfig(t), ext.Defaults().Control)
-	g.publish()
+	g.ready()
 	e := g.runtime()
 	ticket := func(status string) (id contracts.ApprovalID) {
 		t.Helper()
@@ -283,6 +312,7 @@ func TestApprovalFromEndToEnd(t *testing.T) {
 // ztg-control can record what the kill-switch did.
 func TestKillSwitchReleasesAbandonedCall(t *testing.T) {
 	g := newGateway(t, newConfig(t), ext.Defaults().Control)
+	g.ready()
 	ev := g.event()
 	req := engine.ReserveRequest{
 		ID: contracts.NewReservationID(), AuditID: ev.ID, Tenant: g.id, Agent: g.agent, Token: g.token, Connector: "shop", Tool: "pay",
@@ -492,7 +522,8 @@ func TestRedisOutage(t *testing.T) {
 		t.Fatal(err)
 	}
 	g.eventually("the outage is logged", func() bool {
-		return strings.Contains(g.logs.String(), "worker=relay") && strings.Contains(g.logs.String(), "worker=audit")
+		logs := g.logs.String()
+		return strings.Contains(logs, "worker=relay") && strings.Contains(logs, "worker=audit") && strings.Contains(logs, "worker=maintain")
 	})
 	if n := g.query("SELECT count(*)::text FROM outbox_events WHERE published_at IS NULL"); n != "1" {
 		t.Errorf("%s events wait in the outbox, want 1", n)

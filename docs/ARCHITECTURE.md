@@ -115,7 +115,7 @@ Any newly discovered upstream MCP tool not yet approved in `ztg.lock.json` is au
    * `policy_sha256` covers the policy without its lease times and is copied unchanged on renewal. The signature covers both the hash and the expiry.
    * Redis cannot check Ed25519 signatures, so `ztg-control` verifies the bundle before calling the script, and every runtime verifies it again.
    * A renewal only extends the lease. The runtime does not recompile CEL, and nothing is added to `active_version`, `policy_versions` or `audit_logs`.
-   * **Push:** `ztg-control` re-signs and refreshes a bundle once less than half of its lease remains. **Pull:** `/internal/v1/bundles/*` re-signs on demand, so a polling runtime always gets a fresh lease.
+   * **Push:** a lease lasts one hour, which is how long runtimes keep working without `ztg-control`. It re-signs and refreshes a bundle once less than half of its lease remains, but only if the stored policy was signed with its own key. **Pull:** `/internal/v1/bundles/*` re-signs on demand, so a polling runtime always gets a fresh lease.
    * The guard is idempotent: when several `ztg-control` replicas renew at once, the longest lease wins and the rest do nothing.
 
 ### 5.2 Delegation Tokens & `context_taint`
@@ -175,7 +175,14 @@ Quotas execute atomically in Redis Lua (`RESERVED -> COMMITTED | RELEASED | IN_D
 | **Audit Queue (`XADD`) Failure** | Allow execution; emit loud structured error log (`audit_dropped`) + increment dropped-audit metric on runtime heartbeat. *(// shortcut: no fallback in-memory ring buffer yet)* | **Fail Closed (`AUDIT_UNAVAILABLE`).** |
 
 * **Management plane:** `ztg-control` starts and serves the console while Redis is down. Changes wait in `outbox_events` and arrive once it is back.
-* **Recovery marker:** every write and quota script first checks `EXISTS ztg:{tid}:coord:ready`. `ztg-control` sets it only after restoring that tenant's active revocations, rolling-window spend and active `IN_DOUBT` reservations from Postgres (`revocations` and `quota_reservations`). It is one key per tenant, not a global one, so no script mixes tenant and global keys.
+* **Recovery marker:** every write and quota script first checks `EXISTS ztg:{tid}:coord:ready`, and settling a call checks it too. It is one key per tenant, not a global one, so no script mixes tenant and global keys.
+* **Restore:** every 5 s, `ztg-control` looks for tenants without the marker, which are new or have lost their data. It restores each from Postgres and sets the marker last. A second marker that gets lost with the data makes sure that a restore cannot finish if Redis loses its data again halfway. What comes back:
+  * the active policy, with a fresh lease;
+  * kill-switches with their original change number, so that a runtime which remembers an older change accepts them;
+  * spend that is still inside its quota window, and calls in doubt, which can then only be reconciled, not retried;
+  * a taint for every agent that made a call in the last 30 minutes, because Postgres does not store taint.
+  * Calls that were waiting for approval are released and their tickets expire, so the agent has to ask again.
+* **Regular upkeep:** the same worker renews leases, sweeps overdue calls, and asks Redis about calls that Postgres has not seen the end of for over a minute. When an audit event proves that a call succeeded, `ztg-control` also settles it in Redis, in case the runtime could not.
 
 ### 5.6 Multi-Tenancy, Security & Tamper-Evident Audit
 * **Tenancy Model:** every row, key, token and bundle carries a tenant ID, even when there is only one tenant.
@@ -193,7 +200,7 @@ Quotas execute atomically in Redis Lua (`RESERVED -> COMMITTED | RELEASED | IN_D
 * **Shared-Deployment Safeguards:** in multi-tenant mode, `ztg-control` and `ztg-runtime` refuse to start if `LocalEnvResolver` or `ALLOW_PRIVATE_UPSTREAMS=true` is enabled. Otherwise a tenant could read the server's own secrets or reach its private network. Each runtime also caps every tenant's concurrent calls and held approvals, so one tenant cannot starve the others.
 * **PostgreSQL 18 RLS:** Every tenant-scoped table enforces `FORCE ROW LEVEL SECURITY` using `current_setting('app.current_tenant_id', true)::uuid`. Every DB transaction runs `SET LOCAL app.current_tenant_id = $1` under the non-superuser role `ztg_app` (safe with PgBouncer transaction pooling).
 * **Cross-Tenant Database Access (only two exceptions):**
-  * `ztg_outbox_relay`, a non-superuser role with `SELECT` and `UPDATE (published_at)` on `outbox_events` only, through an RLS policy scoped to that role and table.
+  * `ztg_outbox_relay`, a non-superuser role with `SELECT` and `UPDATE (published_at)` on `outbox_events` only, through an RLS policy scoped to that role and table. `ztg-control` also learns from it which tenants exist, by the events they have published.
   * Pre-login tenant lookup, one `SECURITY DEFINER` function that returns only `(tenant_id, slug, status)`. Its owner is a non-superuser role, it sets `search_path = pg_catalog, public`, and only `ztg_app` can execute it. Because `FORCE ROW LEVEL SECURITY` also applies to the owner, the owner needs its own read policy on `tenants`. The body uses schema-qualified table names, so a temporary table cannot shadow `tenants`.
 * **Redis Key Scoping:** All state and live SSE keys are strictly `ztg:{tid}:...`. Only these global bus keys may omit the tenant prefix: `ztg:events:policy`, `ztg:events:killswitch`, `ztg:audit:stream`, `ztg:runtime:nodes`, `ztg:versions:all`. Every shared-stream entry must carry a validated `tid` UUID; producers refuse to write, and consumers refuse to process, an entry without one.
 * **Zero-Storage Secrets:** `SecretResolver` returns `[]byte` (never `string`), injected at dispatch and wiped via `defer clear(buf)`. Modes: `AWSSecretsManagerResolver` (`sts:AssumeRole` + unique tenant `ExternalId`), `LocalEnvResolver` (Docker OSS, only variables starting with `ZTG_SECRET_`), and `MockSandboxResolver` (instant 60s trials).

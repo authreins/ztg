@@ -1,6 +1,7 @@
 package control
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -30,6 +31,18 @@ func (a *App) startWorkers(ctx context.Context) (wait func()) {
 	var wg sync.WaitGroup
 	wg.Go(func() { a.work(ctx, "relay", relayPause, a.relayChanges) })
 	wg.Go(func() { a.work(ctx, "audit", auditPause, a.saveAudit) })
+	wg.Go(func() {
+		a.work(ctx, "maintain", cmp.Or(a.cfg.maintainPause, maintainPause), func(context.Context) (bool, error) {
+			// Unlike the other rounds, this one may be cut off when ztg-control stops.
+			roundCtx, cancel := context.WithTimeout(ctx, maintainTime)
+			defer cancel()
+			err := a.maintain(roundCtx)
+			if ctx.Err() != nil {
+				return false, nil
+			}
+			return false, err
+		})
+	})
 	return wg.Wait
 }
 
@@ -59,16 +72,12 @@ func (a *App) work(ctx context.Context, name string, pause time.Duration, round 
 func (a *App) relayChanges(ctx context.Context) (bool, error) {
 	_, err := a.relay.Publish(ctx, relayBatch, func(ctx context.Context, e engine.OutboxEvent) error {
 		released, err := a.bus.Deliver(ctx, a.keys.Policy.Public().Key(), e)
-		if len(released) == 0 {
-			return err
+		for _, r := range released {
+			// If this fails, or runs before the event that opened the reservation, then
+			// settleOpen corrects it later.
+			err = errors.Join(err, a.store.SettleReservation(tenant.NewContext(ctx, e.TenantID), r.ID, r.State))
 		}
-		ids := make([]contracts.ReservationID, len(released))
-		for i, r := range released {
-			ids[i] = r.ID
-		}
-		// shortcut: if this fails, or runs before the audit event that opened the
-		// reservation, Postgres shows the call as waiting. Revisit with the regular sweep.
-		return errors.Join(err, a.store.SaveReleased(tenant.NewContext(ctx, e.TenantID), ids))
+		return err
 	})
 	return false, err
 }
@@ -78,6 +87,9 @@ func (a *App) saveAudit(ctx context.Context) (bool, error) {
 	var saved []contracts.AuditEvent
 	_, err := a.bus.ConsumeAudit(ctx, a.replica, auditBlock, func(ctx context.Context, e contracts.AuditEvent) error {
 		if err := a.store.AppendAudit(tenant.NewContext(ctx, e.TenantID), a.keys.Audit.Private(), a.keys.Audit.ID, e); err != nil {
+			return err
+		}
+		if err := a.confirm(ctx, e); err != nil {
 			return err
 		}
 		saved = append(saved, e)
@@ -90,4 +102,17 @@ func (a *App) saveAudit(ctx context.Context) (bool, error) {
 		}
 	}
 	return again, err
+}
+
+// confirm tells Redis that a call has succeeded, in case the runtime could not. Otherwise the
+// call would block an identical one, although Postgres knows better.
+func (a *App) confirm(ctx context.Context, e contracts.AuditEvent) error {
+	if e.Reservation == nil || e.Reservation.State != contracts.StateCommitted {
+		return nil
+	}
+	_, err := a.bus.Settle(ctx, e.TenantID, e.Reservation.ID, contracts.StateCommitted)
+	if errors.Is(err, engine.ErrNotReserved) {
+		return nil // settled long ago
+	}
+	return err
 }
