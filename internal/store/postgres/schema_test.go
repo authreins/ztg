@@ -248,6 +248,22 @@ func TestMigrate(t *testing.T) {
 	}
 }
 
+// The roles belong to the whole server, so the lock inside one database does not cover them.
+func TestMigrateTwoDatabasesAtOnce(t *testing.T) {
+	dbs := []string{extraDatabase(t), extraDatabase(t), extraDatabase(t)}
+	for range 5 {
+		errs := make(chan error)
+		for _, db := range dbs {
+			go func() { errs <- Migrate(t.Context(), db, passwords, now) }()
+		}
+		for range dbs {
+			if err := <-errs; err != nil {
+				t.Errorf("migrate: %v", err)
+			}
+		}
+	}
+}
+
 func TestAuditPartitions(t *testing.T) {
 	dbURL := extraDatabase(t)
 	// 20:00 on Dec 31 in New York is already January in UTC.

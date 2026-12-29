@@ -10,13 +10,17 @@ DEV_COMPOSE = docker compose -f deploy/oss/docker-compose.dev.yml
 # that targets a newer Go than the one it was built with.
 GO_TOOL = GOTOOLCHAIN=$$(go env GOVERSION) go run
 
-.PHONY: check check-unit vet lint boundaries sqlc-check test-race fmt sqlc dev-up dev-down
+.PHONY: check check-unit check-web vet lint boundaries sqlc-check test-race fmt sqlc dev-up dev-down
 
 check: vet lint boundaries sqlc-check test-race
 
 # Everything that needs no Docker. Run the full check before committing.
 check-unit: vet lint boundaries sqlc-check
 	go test -race -count=1 $$(go list ./... | grep -v -e /internal/store/postgres -e /internal/bus/redis)
+
+# Run this as well when apps/web changes.
+check-web:
+	cd apps/web && npm ci --no-fund && npm run lint && npm run typecheck && npm run build
 
 vet:
 	go vet ./...

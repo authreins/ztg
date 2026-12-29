@@ -2,7 +2,7 @@
 
 ZTG (Zero-Trust Gateway) sits between AI agents and the MCP servers and APIs they call. It checks every tool call against policy, enforces spend limits, pauses risky writes for human approval, and keeps real API keys away from the agent.
 
-**Status:** early development. The repository layout is in place, but nothing runs yet.
+**Status:** early development. You can start `ztg-control` and sign in to the console. The gateway itself does not run yet.
 
 ## Layout
 
@@ -24,7 +24,7 @@ Requires Go 1.21 or newer; Go downloads the pinned toolchain automatically.
 make check
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) to get set up, [AGENTS.md](AGENTS.md) for the engineering rules and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design.
+See [CONTRIBUTING.md](CONTRIBUTING.md) to get set up and run it from source, [AGENTS.md](AGENTS.md) for the engineering rules and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design.
 
 ## License
 

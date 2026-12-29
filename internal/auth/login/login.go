@@ -255,6 +255,30 @@ func (l *Local) ChangePassword(ctx context.Context, u User, token Token, current
 	return l.Store.ChangePassword(ctx, u, old, hash, token.hash())
 }
 
+// ResetPassword gives a user a new random password and returns it. It also ends all their
+// sessions and forgets their tries. It asks for no proof, so only a command on the server
+// may call it. The context must hold the tenant. A cost of 0 means the default.
+func ResetPassword(ctx context.Context, store Store, email string, cost int) (string, error) {
+	email, err := normalizeEmail(email)
+	if err != nil {
+		return "", err
+	}
+	u, old, err := store.Password(ctx, email)
+	if err != nil {
+		return "", err
+	}
+	password := rand.Text()
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), cmp.Or(cost, defaultCost))
+	if err != nil {
+		return "", fmt.Errorf("hash the password: %w", err)
+	}
+	// No session has the zero token, so none is kept.
+	if err := store.ChangePassword(ctx, u, old, string(hash), TokenHash{}); err != nil {
+		return "", err
+	}
+	return password, nil
+}
+
 // Logout ends a session. Ending one that does not exist is fine.
 func (l *Local) Logout(ctx context.Context, token Token) error {
 	return l.Store.EndSession(tenant.NewContext(ctx, l.Tenant), token.hash())

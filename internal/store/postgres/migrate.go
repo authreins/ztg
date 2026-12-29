@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 //go:embed migrations/*.sql
@@ -30,7 +31,27 @@ func Migrate(ctx context.Context, adminURL string, passwords Passwords, now time
 	if err != nil {
 		return err
 	}
-	return migrate(ctx, adminURL, files, passwords, now)
+	// The roles are shared by every database of the server, and the lock below covers only
+	// one. Postgres does not queue two changes to one role, it fails the second.
+	for try := 1; ; try++ {
+		err := migrate(ctx, adminURL, files, passwords, now)
+		if try == maxMigrateTries || !isRoleCollision(err) {
+			return err
+		}
+		select {
+		case <-time.After(time.Duration(try) * 50 * time.Millisecond):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+const maxMigrateTries = 10
+
+func isRoleCollision(err error) bool {
+	e, ok := errors.AsType[*pgconn.PgError](err)
+	return ok && (e.Code == "XX000" && e.Message == "tuple concurrently updated" || // ALTER ROLE
+		e.Code == "23505" && e.ConstraintName == "pg_authid_rolname_index") // CREATE ROLE
 }
 
 func migrate(ctx context.Context, adminURL string, files fs.FS, passwords Passwords, now time.Time) error {
