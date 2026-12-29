@@ -140,6 +140,21 @@ var approvalStateNames = []string{"", "PENDING", "APPROVED", "DENIED", "CONSUMED
 func (s ApprovalState) MarshalText() ([]byte, error)  { return enumText(approvalStateNames, s) }
 func (s *ApprovalState) UnmarshalText(b []byte) error { return parseEnum(approvalStateNames, s, b) }
 
+// Role is what a person may do in the console. Higher values may do more, and the zero
+// value is invalid.
+type Role uint8
+
+const (
+	RoleViewer Role = iota + 1
+	RoleApprover
+	RoleAdmin
+)
+
+var roleNames = []string{"", "viewer", "approver", "admin"}
+
+func (r Role) MarshalText() ([]byte, error)  { return enumText(roleNames, r) }
+func (r *Role) UnmarshalText(b []byte) error { return parseEnum(roleNames, r, b) }
+
 // enumText and parseEnum treat an empty name as an invalid value.
 func enumText[E ~uint8](names []string, e E) ([]byte, error) {
 	if int(e) >= len(names) || names[e] == "" {

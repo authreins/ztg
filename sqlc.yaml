@@ -46,3 +46,13 @@ sql:
             go_type: github.com/authreins/ztg/pkg/contracts.AuditID
           - column: audit_logs.occurred_at
             go_type: time.Time
+          - column: users.id
+            go_type: github.com/authreins/ztg/pkg/contracts.UserID
+          - column: users.password_hash
+            go_type: { type: string, pointer: true }
+          - column: sessions.user_id
+            go_type: github.com/authreins/ztg/pkg/contracts.UserID
+          - column: sessions.expires_at
+            go_type: time.Time
+          - column: login_attempts.ends_at
+            go_type: time.Time

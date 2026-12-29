@@ -2,6 +2,8 @@ package ext
 
 import (
 	"context"
+	"errors"
+	"net/http"
 
 	"github.com/authreins/ztg/pkg/contracts"
 )
@@ -35,6 +37,22 @@ type SecretResolver interface {
 	Resolve(ctx context.Context, tenant contracts.TenantID, ref contracts.SecretRef) ([]byte, error)
 }
 
+// ErrUnauthenticated means the request carries no valid sign-in.
+var ErrUnauthenticated = errors.New("not signed in")
+
+// Identity is who signed in, by ZTG's own IDs. It says nothing about what they may do:
+// ZTG stores the role itself and reads it for every request.
+type Identity struct {
+	Tenant contracts.TenantID
+	User   contracts.UserID
+}
+
+// AuthProvider tells who sent a console request. It verifies the sign-in on every call and
+// returns ErrUnauthenticated if there is none.
+type AuthProvider interface {
+	Authenticate(r *http.Request) (Identity, error)
+}
+
 // NoopEntitlements grants nothing.
 type NoopEntitlements struct{}
 
@@ -50,6 +68,8 @@ type ControlHooks struct {
 	// SingleTenant turns off the shared-deployment safeguards. It is opt-in, so
 	// hooks that forget to set it stay protected.
 	SingleTenant bool
+	// Auth is nil for the built-in local login, which works only with SingleTenant.
+	Auth         AuthProvider
 	Entitlements Entitlements
 	AuditSink    AuditSink
 }
