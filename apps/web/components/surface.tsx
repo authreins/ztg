@@ -78,7 +78,7 @@ function Line({ where, tools, said, condition }: Grant) {
       {condition && (
         <details className="text-sm">
           <summary className="cursor-pointer text-muted-foreground hover:text-foreground">Show the condition</summary>
-          <p className="mt-2 rounded-xl bg-deep px-3.5 py-2.5 font-mono text-[12.5px] leading-relaxed break-words text-deep-foreground">{condition}</p>
+          <p className="mt-2 rounded-xl border border-border bg-canvas px-3.5 py-2.5 font-mono text-[12.5px] leading-relaxed break-words">{condition}</p>
         </details>
       )}
     </div>

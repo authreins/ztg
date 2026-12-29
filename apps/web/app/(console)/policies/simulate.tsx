@@ -51,7 +51,7 @@ export function Simulate({ agents, connectors, changed }: { agents: string[]; co
   }
 
   return (
-    <section className="grid grid-cols-[minmax(0,1fr)] overflow-clip rounded-[24px] bg-canvas lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
+    <section className="grid grid-cols-[minmax(0,1fr)] overflow-clip rounded-[20px] border border-border bg-card shadow-xs lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
       {/* An old answer must not stand next to a changed question. */}
       <form method="post" onSubmit={submit} onChange={() => setAnswer(null)} className="flex flex-col gap-4.5 p-5 sm:p-7">
         <div>
@@ -104,14 +104,14 @@ export function Simulate({ agents, connectors, changed }: { agents: string[]; co
           </Button>
         </div>
       </form>
-      <div role="status" className="flex flex-col justify-center gap-3 border-t border-foreground/6 p-5 sm:p-7 lg:border-t-0 lg:border-l">
+      <div role="status" className="flex flex-col glow-middle justify-center gap-3 border-t border-border p-5 sm:p-7 lg:border-t-0 lg:border-l">
         <Problem error={error} />
         {answer?.problem && <Note tone="no">{answer.problem}</Note>}
         {answer && <Verdict when="Live now" result={answer.published} none="Denied, because no policy is published for this agent yet." />}
         {answer && changed && <Verdict when="After you publish" result={answer.draft} none="Unknown, because the draft can’t be published." />}
         {!answer && !error && (
           <div className="flex flex-col items-center py-6 text-center text-muted-foreground">
-            <span className="grid size-14 place-items-center rounded-2xl bg-card text-foreground shadow-card">
+            <span className="grid size-14 place-items-center rounded-2xl bg-card text-primary shadow-card ring-1 ring-border">
               <Mark className="size-6.5" />
             </span>
             <p className="mt-4">The gate’s answer shows up here.</p>
@@ -128,7 +128,7 @@ function Verdict({ when, result, none }: { when: string; result: Simulation | nu
   if (!result) return <Note>{`${when}: ${none}`}</Note>;
   const { text, tone } = words[result.decision];
   return (
-    <div className="flex gap-4 rounded-[20px] bg-card p-5 shadow-card">
+    <div className="flex gap-4 rounded-[20px] bg-card p-5 shadow-card ring-1 ring-border">
       <Outcome tone={tone} className="size-12 rounded-2xl" />
       <div className="flex min-w-0 flex-col gap-1.5 text-[14.5px] break-words">
         <h3 className="text-xl leading-tight font-semibold tracking-[-0.02em]">

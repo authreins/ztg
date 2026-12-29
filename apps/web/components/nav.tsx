@@ -7,13 +7,23 @@ import { Icon, type IconName } from "@/components/icon";
 import { send } from "@/lib/api";
 import type { Approval, CallInDoubt } from "@/lib/types";
 
-const screens: { href: string; label: string; icon: IconName }[] = [
-  { href: "/live", label: "Live", icon: "live" },
-  { href: "/approvals", label: "Approvals", icon: "approvals" },
-  { href: "/agents", label: "Agents", icon: "agents" },
-  { href: "/policies", label: "Policies", icon: "policies" },
-  { href: "/connectors", label: "Connectors", icon: "connectors" },
-  { href: "/audit", label: "Audit", icon: "audit" },
+const groups: { title: string; screens: { href: string; label: string; icon: IconName }[] }[] = [
+  {
+    title: "Activity",
+    screens: [
+      { href: "/live", label: "Live", icon: "live" },
+      { href: "/approvals", label: "Approvals", icon: "approvals" },
+      { href: "/audit", label: "Audit", icon: "audit" },
+    ],
+  },
+  {
+    title: "Setup",
+    screens: [
+      { href: "/agents", label: "Agents", icon: "agents" },
+      { href: "/policies", label: "Policies", icon: "policies" },
+      { href: "/connectors", label: "Connectors", icon: "connectors" },
+    ],
+  },
 ];
 
 const pause = 4000;
@@ -57,24 +67,29 @@ export function Nav({ waiting }: { waiting: string[] }) {
     // A column at the side, and on a phone a bar at the bottom.
     <nav
       aria-label="Console"
-      className="fixed inset-x-0 bottom-0 z-20 grid grid-cols-6 border-t border-border bg-card/95 pb-[env(safe-area-inset-bottom)] backdrop-blur lg:static lg:flex lg:flex-col lg:gap-1 lg:border-0 lg:bg-transparent lg:pb-0 lg:backdrop-blur-none"
+      className="fixed inset-x-0 bottom-0 z-20 grid grid-cols-6 border-t border-border bg-card/95 pb-[env(safe-area-inset-bottom)] backdrop-blur lg:static lg:flex lg:flex-col lg:gap-6 lg:border-0 lg:bg-transparent lg:pb-0 lg:backdrop-blur-none"
     >
-      {screens.map(({ href, label, icon }) => (
-        <Link
-          key={href}
-          href={href}
-          aria-current={path === href ? "page" : path.startsWith(`${href}/`) ? "true" : undefined}
-          className="group relative flex min-h-14.5 flex-col items-center justify-center gap-1 text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:-outline-offset-2 aria-[current]:text-primary lg:min-h-10.5 lg:flex-row lg:justify-start lg:gap-3 lg:rounded-xl lg:px-3 lg:text-[15px] lg:hover:bg-foreground/4 lg:aria-[current]:bg-card lg:aria-[current]:text-foreground lg:aria-[current]:shadow-sheet"
-        >
-          <Icon name={icon} className="size-5.5 group-aria-[current]:text-primary lg:size-5" />
-          {label}
-          {href === "/approvals" && count > 0 && (
-            <span className="absolute top-1.5 left-1/2 ml-2 min-w-5 rounded-full bg-primary px-1.5 py-0.5 text-center text-[11px] leading-none font-semibold text-white tabular-nums lg:static lg:ml-auto lg:py-1 lg:text-xs lg:leading-none">
-              {count}
-              <span className="sr-only"> waiting</span>
-            </span>
-          )}
-        </Link>
+      {groups.map(({ title, screens }) => (
+        <div key={title} className="contents lg:flex lg:flex-col lg:gap-0.5">
+          <p className="hidden px-3 pb-1.5 font-mono text-[11.5px] tracking-[0.08em] text-faint uppercase lg:block">{title}</p>
+          {screens.map(({ href, label, icon }) => (
+            <Link
+              key={href}
+              href={href}
+              aria-current={path === href ? "page" : path.startsWith(`${href}/`) ? "true" : undefined}
+              className="group relative flex min-h-14.5 flex-col items-center justify-center gap-1 text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:-outline-offset-2 aria-[current]:text-primary lg:min-h-10 lg:flex-row lg:justify-start lg:gap-3 lg:rounded-xl lg:px-3 lg:text-[15px] lg:hover:bg-canvas lg:aria-[current]:bg-ring-soft"
+            >
+              <Icon name={icon} className="size-5.5 group-aria-[current]:text-primary lg:size-5" />
+              {label}
+              {href === "/approvals" && count > 0 && (
+                <span className="absolute top-1.5 left-1/2 ml-2 min-w-5 rounded-full bg-primary px-1.5 py-0.5 text-center text-[11px] leading-none font-semibold text-white tabular-nums lg:static lg:ml-auto lg:py-1 lg:text-xs lg:leading-none">
+                  {count}
+                  <span className="sr-only"> waiting</span>
+                </span>
+              )}
+            </Link>
+          ))}
+        </div>
       ))}
     </nav>
   );

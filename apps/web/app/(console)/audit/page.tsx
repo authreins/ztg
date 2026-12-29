@@ -84,7 +84,7 @@ export default async function AuditPage({ searchParams }: Props) {
                     </summary>
                     <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-7 bg-canvas px-4 pt-3 pb-6 sm:px-6 lg:grid-cols-2">
                       <CallFacts row={row} />
-                      {row.event.redacted_args !== undefined && <Arguments value={row.event.redacted_args} />}
+                      {row.event.redacted_args !== undefined && <Arguments title={row.event.tool} value={row.event.redacted_args} />}
                     </div>
                   </details>
                 </li>

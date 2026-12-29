@@ -8,7 +8,7 @@ import { Field, Select } from "@/components/field";
 import { Icon } from "@/components/icon";
 import { Refresh } from "@/components/refresh";
 import { Time, useSecondsLeft } from "@/components/time";
-import { Card, Code, Note, Pill, Problem, Rows } from "@/components/ui";
+import { Card, Note, Pill, Problem, Rows, Window } from "@/components/ui";
 import type { AgentDetail, Token, Trigger } from "@/lib/types";
 import { useSend } from "@/lib/use-send";
 
@@ -20,11 +20,11 @@ export function Tokens({ agent, tokens, admin, approver }: { agent: AgentDetail;
   const command = `claude mcp add --transport http ztg \\\n  ${agent.mcp_url} \\\n  --header "Authorization: Bearer ${fresh}"`;
   return (
     <>
-      <section className="flex flex-col gap-5 rounded-[24px] bg-canvas p-5 sm:p-7">
+      <section className="flex flex-col gap-5 rounded-[20px] border border-border bg-card p-5 shadow-xs sm:p-7">
         <div>
           <h2 className="text-xl font-semibold tracking-[-0.02em]">{fresh ? "Your token is ready" : "Give it a token"}</h2>
           <p className="mt-1 max-w-[640px] text-muted-foreground">The agent uses its token at this address. It never sees the keys of your connectors.</p>
-          <p className="mt-3 inline-flex max-w-full items-center gap-2.5 rounded-xl bg-card px-3.5 py-2 font-mono text-[13px] break-all shadow-xs">
+          <p className="mt-3 inline-flex max-w-full items-center gap-2.5 rounded-xl border border-border bg-canvas px-3.5 py-2 font-mono text-[13px] break-all">
             <Icon name="send" className="size-4 text-primary" />
             <span className="min-w-0">{agent.mcp_url}</span>
           </p>
@@ -34,7 +34,9 @@ export function Tokens({ agent, tokens, admin, approver }: { agent: AgentDetail;
           <div className="flex flex-col gap-3">
             <Note tone="wait">Copy this now. ZTG does not keep the token and can’t show it again.</Note>
             <p className="font-medium">For Claude Code, run this in your terminal:</p>
-            <Code>{command}</Code>
+            <Window title="Terminal">
+              <pre className="px-4 py-3.5 font-mono text-[13px] leading-relaxed break-words whitespace-pre-wrap">{command}</pre>
+            </Window>
             <div className="flex flex-wrap gap-2.5">
               <Copy text={command} label="Copy the command" look="primary" />
               <Copy text={fresh} label="Copy only the token" />

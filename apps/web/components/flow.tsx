@@ -1,47 +1,51 @@
+import { Icon, type IconName } from "@/components/icon";
 import { Mark } from "@/components/logo";
 
 /*
- * The picture on the sign-in page: three calls reach the gate, one after the other, and are
- * allowed, held for a person, or denied. Every part runs on the SVG's own clock, so they stay
- * in step. Someone who prefers less motion gets one still scene.
+ * The picture on the sign-in page: agents above, tools below, and calls that travel between
+ * them through the gate. The card at the right follows three of them, which are allowed, held
+ * for a person, or denied. Every part runs on the SVG's own clock, so they stay in step.
+ * Someone who prefers less motion gets one still scene.
  */
 
 const seconds = 18;
-const agents = [
-  { name: "Claude Code", x: 104, width: 132 },
-  { name: "OpenClaw", x: 278, width: 116 },
-  { name: "Hermes", x: 440, width: 98 },
-  { name: "n8n", x: 616, width: 70 },
+type End = { name: string; icon: IconName; x: number; width: number };
+const agents: [End, End, End, End] = [
+  { name: "Claude Code", icon: "terminal", x: 193, width: 174 },
+  { name: "OpenClaw", icon: "agents", x: 382, width: 156 },
+  { name: "Hermes", icon: "send", x: 553, width: 138 },
+  { name: "n8n", icon: "nodes", x: 704, width: 116 },
 ];
-const tools = [
-  { name: "Stripe", x: 104, width: 88 },
-  { name: "MCP servers", x: 278, width: 134 },
-  { name: "REST APIs", x: 440, width: 116 },
-  { name: "Your APIs", x: 616, width: 112 },
+const tools: [End, End, End, End] = [
+  { name: "Stripe", icon: "card", x: 158, width: 128 },
+  { name: "MCP servers", icon: "server", x: 334, width: 174 },
+  { name: "REST APIs", icon: "code", x: 528, width: 160 },
+  { name: "Your APIs", icon: "connectors", x: 718, width: 156 },
 ];
-const into = (x: number) => `M${x} 84C${x} 176 360 140 360 238`;
-const outOf = (x: number) => `M360 632C360 726 ${x} 690 ${x} 764`;
+const into = (x: number) => `M${x} 92C${x} 214 440 176 440 322`;
+const outOf = (x: number) => `M440 482C440 620 ${x} 596 ${x} 752`;
 
 type Tone = "ok" | "wait" | "no";
-type Scene = { from: number; agent: number; title: string; reason: string; verdicts: { at: number; tone: Tone; word: string; foot: string }[]; leaves?: number };
+type Scene = { from: number; agent: End; title: string; reason: string; verdicts: { at: number; tone: Tone; word: string; foot: string }[]; leaves?: number };
 
 const scenes: [Scene, Scene, Scene] = [
-  { from: 0, agent: 0, title: "Refund $42.00", reason: "Refunds up to $50.00 are allowed", verdicts: [{ at: 1.7, tone: "ok", word: "Allowed", foot: "Key read from your vault, then forgotten" }], leaves: 2.2 },
+  { from: 0, agent: agents[0], title: "Refund $42.00", reason: "Under $50.00, allowed", verdicts: [{ at: 1.7, tone: "ok", word: "Allowed", foot: "Key read, then forgotten" }], leaves: 2.2 },
   {
     from: 6,
-    agent: 1,
+    agent: agents[1],
     title: "Refund $250.00",
     reason: "Above $50.00, a person decides",
     verdicts: [
       { at: 1.7, tone: "wait", word: "Held", foot: "Waiting for Ann" },
-      { at: 3.7, tone: "ok", word: "Approved", foot: "Ann said yes, for this one call" },
+      { at: 3.7, tone: "ok", word: "Approved", foot: "Ann said yes, once" },
     ],
     leaves: 4,
   },
-  { from: 12, agent: 3, title: "Payout $9,000.00", reason: "Payouts are blocked", verdicts: [{ at: 1.7, tone: "no", word: "Denied", foot: "Nothing was sent, and no key was read" }] },
+  { from: 12, agent: agents[3], title: "Payout $9,000.00", reason: "Payouts are blocked", verdicts: [{ at: 1.7, tone: "no", word: "Denied", foot: "Nothing was sent" }] },
 ];
 
 const fills: Record<Tone, string> = { ok: "fill-ok", wait: "fill-wait", no: "fill-destructive" };
+const marks: Record<Tone, string> = { ok: "fill-ok-mark", wait: "fill-wait-mark", no: "fill-no-mark" };
 const softs: Record<Tone, string> = { ok: "fill-ok-soft", wait: "fill-wait-soft", no: "fill-destructive-soft" };
 
 /** Visible between two moments, with a short fade. What ends after the last second ends in the next round. */
@@ -54,132 +58,196 @@ function During({ from, to }: { from: number; to: number }) {
   return <animate attributeName="opacity" dur={`${seconds}s`} repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes={`0;${at(from)};${at(from + 0.3)};${at(to - 0.3)};${at(to)};1`} />;
 }
 
+function Dot({ className, size = 3.5 }: { className: string; size?: number }) {
+  return (
+    <g className={className}>
+      <circle r={size * 2.4} opacity=".16" />
+      <circle r={size} />
+    </g>
+  );
+}
+
+/** The call that the card is about. */
 function Travel({ path, from, to, className }: { path: string; from: number; to: number; className: string }) {
   const at = (s: number) => (s / seconds).toFixed(4);
-  const ease = "0 0 1 1;.4 0 .3 1;0 0 1 1";
   return (
     <g opacity="0">
       <During from={from} to={to + 0.35} />
       <g>
-        <animateMotion dur={`${seconds}s`} repeatCount="indefinite" path={path} calcMode="spline" keyPoints="0;0;1;1" keyTimes={`0;${at(from)};${at(to)};1`} keySplines={ease} />
-        <circle r="15" className="fill-white/25" />
-        <circle r="8" className="fill-white" />
-        <circle r="5" className={className} />
+        <animateMotion dur={`${seconds}s`} repeatCount="indefinite" path={path} calcMode="spline" keyPoints="0;0;1;1" keyTimes={`0;${at(from)};${at(to)};1`} keySplines="0 0 1 1;.4 0 .3 1;0 0 1 1" />
+        <Dot className={className} size={5} />
       </g>
     </g>
   );
 }
 
-function Ticket({ scene, still }: { scene: Scene; still?: boolean }) {
-  const end = scene.from + seconds / scenes.length + 1; // until the next one arrives, so the card is never empty
-  return (
-    <g opacity={still ? 1 : 0}>
-      {!still && <During from={scene.from + 0.9} to={end} />}
-      <text x="170" y="456" className="fill-muted-foreground text-[16px] font-medium">
-        {agents[scene.agent]!.name}, example
-      </text>
-      <text x="170" y="506" className="fill-foreground text-[36px] font-semibold tracking-[-0.03em] tabular-nums">
-        {scene.title}
-      </text>
-      <text x="170" y="538" className="fill-muted-foreground text-[17px]">
-        {scene.reason}
-      </text>
-      {(still ? scene.verdicts.slice(0, 1) : scene.verdicts).map(({ at, tone, word, foot }, i, all) => (
-        <g key={word} opacity={still ? 1 : 0}>
-          {!still && <During from={scene.from + at} to={all[i + 1] ? scene.from + all[i + 1]!.at + 0.3 : end} />}
-          <rect x={550 - (word.length * 9 + 30)} y="434" width={word.length * 9 + 30} height="32" rx="16" className={softs[tone]} />
-          <text x={550 - (word.length * 9 + 30) / 2} y="455.5" textAnchor="middle" className={`text-[15px] font-semibold ${fills[tone]}`}>
-            {word}
-          </text>
-          <circle cx="178" cy="592" r="6" className={fills[tone]} />
-          <text x="196" y="598" className="fill-foreground text-[16px] font-medium">
-            {foot}
-          </text>
-        </g>
-      ))}
+/** Other calls on the same line. Each line has its own pace, so that they never march in step. */
+function Traffic({ path, pace, dots, className }: { path: string; pace: number; dots: number[]; className: string }) {
+  return dots.map((part) => (
+    <g key={part} opacity="0">
+      <animate attributeName="opacity" dur={`${pace}s`} begin={`${-part * pace}s`} repeatCount="indefinite" values="0;.75;.75;0" keyTimes="0;.15;.8;1" />
+      <animateMotion dur={`${pace}s`} begin={`${-part * pace}s`} repeatCount="indefinite" path={path} />
+      <Dot className={className} />
     </g>
-  );
+  ));
 }
+const paces = [
+  { pace: 7, dots: [0.08, 0.42, 0.55] },
+  { pace: 5.5, dots: [0.2, 0.31, 0.74, 0.9] },
+  { pace: 8, dots: [0.12, 0.6, 0.68] },
+  { pace: 6.3, dots: [0.35, 0.82] },
+];
 
-function Ends({ items, y }: { items: typeof agents; y: number }) {
-  return items.map(({ name, x, width }) => (
-    <g key={name}>
-      <rect x={x - width / 2} y={y - 23} width={width} height="46" rx="15" className="fill-white" />
-      <text x={x} y={y + 6} textAnchor="middle" className="fill-foreground text-[17px] font-medium">
+function Ends({ items, y }: { items: End[]; y: number }) {
+  return items.map(({ name, icon, x, width }) => (
+    <g key={name} transform={`translate(${x - width / 2} ${y})`}>
+      <Panel width={width} height={56} radius={18} />
+      <rect x="9" y="9" width="38" height="38" rx="11" className="fill-canvas" />
+      <svg x="18" y="18" width="20" height="20" className="text-foreground">
+        <Icon name={icon} className="size-full" />
+      </svg>
+      <text x="58" y="34" className="fill-foreground text-[16.5px]">
         {name}
       </text>
     </g>
   ));
 }
 
-/** The gate itself: the two posts of the logo, tall as the page, with light between them. */
-export function Gate() {
+function Panel({ width, height, radius = 22 }: { width: number; height: number; radius?: number }) {
+  return <rect width={width} height={height} rx={radius} filter="url(#lift)" className="fill-white stroke-border" />;
+}
+
+const card = { x: 612, width: 262 };
+
+function Ticket({ scene, still }: { scene: Scene; still?: boolean }) {
+  const end = scene.from + seconds / scenes.length + 1; // until the next one arrives, so the card is never empty
   return (
-    <svg aria-hidden="true" viewBox="0 0 720 860" preserveAspectRatio="xMidYMid slice" className="absolute inset-0 size-full">
-      <defs>
-        <linearGradient id="post" x1="0" x2="1" y1="0" y2="0">
-          <stop offset="0" stopColor="#fff" stopOpacity=".05" />
-          <stop offset="1" stopColor="#fff" stopOpacity=".2" />
-        </linearGradient>
-        <linearGradient id="post-far" x1="1" x2="0" y1="0" y2="0">
-          <stop offset="0" stopColor="#fff" stopOpacity=".05" />
-          <stop offset="1" stopColor="#fff" stopOpacity=".2" />
-        </linearGradient>
-        <radialGradient id="light">
-          <stop offset="0" stopColor="#cfe0ff" stopOpacity=".75" />
-          <stop offset=".45" stopColor="#8fb4ff" stopOpacity=".32" />
-          <stop offset="1" stopColor="#8fb4ff" stopOpacity="0" />
-        </radialGradient>
-      </defs>
-      <ellipse cx="360" cy="300" rx="430" ry="400" fill="url(#light)" />
-      <path d="M-400 268h550v72h-550z" fill="url(#post)" />
-      <path d="M570 268h550v72H570z" fill="url(#post-far)" />
-      <path d="M150-400h72v1700h-72z" fill="url(#post)" />
-      <path d="M498-400h72v1700h-72z" fill="url(#post-far)" />
-      <path d="M222-400v1700M498-400v1700" stroke="#fff" strokeOpacity=".28" />
-    </svg>
+    <g opacity={still ? 1 : 0}>
+      {!still && <During from={scene.from + 0.9} to={end} />}
+      <text x="22" y="38" className="fill-muted-foreground text-[15px]">
+        {scene.agent.name}
+      </text>
+      <text x="22" y="84" className="fill-foreground text-[25px] font-semibold tracking-[-0.03em] tabular-nums">
+        {scene.title}
+      </text>
+      <text x="22" y="110" className="fill-muted-foreground text-[14.5px]">
+        {scene.reason}
+      </text>
+      {(still ? scene.verdicts.slice(0, 1) : scene.verdicts).map(({ at, tone, word, foot }, i, all) => {
+        const width = word.length * 7.6 + 24;
+        return (
+          <g key={word} opacity={still ? 1 : 0}>
+            {!still && <During from={scene.from + at} to={all[i + 1] ? scene.from + all[i + 1]!.at + 0.3 : end} />}
+            <rect x={card.width - 18 - width} y="20" width={width} height="27" rx="13.5" className={softs[tone]} />
+            <text x={card.width - 18 - width / 2} y="38" textAnchor="middle" className={`text-[13.5px] font-medium ${fills[tone]}`}>
+              {word}
+            </text>
+            <circle cx="27" cy="149" r="4" className={marks[tone]} />
+            <text x="40" y="154" className="fill-foreground text-[14.5px]">
+              {foot}
+            </text>
+          </g>
+        );
+      })}
+    </g>
   );
 }
+
+const counts: [string, string, string][] = [
+  ["Calls", "1,284", "fill-foreground"],
+  ["Allowed", "1,209", "fill-ok"],
+  ["Held", "61", "fill-wait"],
+  ["Denied", "14", "fill-destructive"],
+];
 
 export function Flow({ className = "" }: { className?: string }) {
   const [, held] = scenes;
   return (
-    <svg aria-hidden="true" viewBox="0 0 720 860" className={className}>
-      <g fill="none" strokeWidth="1.5" className="stroke-white/45">
+    <svg aria-hidden="true" viewBox="0 0 880 900" className={`overflow-visible ${className}`}>
+      <defs>
+        <radialGradient id="light">
+          <stop offset="0" stopColor="#5548e0" stopOpacity=".15" />
+          <stop offset=".5" stopColor="#5548e0" stopOpacity=".055" />
+          <stop offset="1" stopColor="#5548e0" stopOpacity="0" />
+        </radialGradient>
+        <filter id="lift" x="-20%" y="-20%" width="140%" height="170%">
+          <feDropShadow dx="0" dy="10" stdDeviation="12" floodColor="#4b3ebe" floodOpacity=".1" />
+        </filter>
+      </defs>
+      <ellipse cx="440" cy="402" rx="300" ry="280" fill="url(#light)" />
+      <g fill="none" strokeWidth="1.75">
         {agents.map(({ x }) => (
-          <path key={x} d={into(x)} />
+          <path key={x} d={into(x)} className="stroke-foreground/10" />
         ))}
         {tools.map(({ x }) => (
-          <path key={x} d={outOf(x)} />
+          <path key={x} d={outOf(x)} className="stroke-primary/20" />
         ))}
-        <path d="M360 366v50" />
       </g>
-      <Ends items={agents} y={62} />
-      <Ends items={tools} y={786} />
-
-      <rect x="294" y="238" width="132" height="132" rx="40" className="fill-white/20" />
-      <rect x="302" y="246" width="116" height="116" rx="33" className="fill-deep" />
-      <path d="M335 247.5h50a32 32 0 0 1 30 21" fill="none" strokeWidth="1.5" strokeLinecap="round" className="stroke-white/35" />
-      <svg x="330" y="274" width="60" height="60" className="text-white">
+      <svg x="385" y="347" width="110" height="110" className="text-primary">
         <Mark className="size-full" />
       </svg>
 
-      <rect x="146" y="424" width="428" height="212" rx="28" className="fill-ring/25" />
-      <rect x="142" y="410" width="436" height="216" rx="28" className="fill-white" />
-      <path d="M170 564h380" className="stroke-border" />
-
       <g className="motion-reduce:hidden">
-        {scenes.map((scene) => (
-          <g key={scene.from}>
-            <Travel path={into(agents[scene.agent]!.x)} from={scene.from + 0.05} to={scene.from + 1} className="fill-ring" />
-            <Ticket scene={scene} />
-            {scene.leaves && <Travel path={outOf(tools[0]!.x)} from={scene.from + scene.leaves} to={scene.from + scene.leaves + 1.1} className="fill-ok" />}
+        {paces.map(({ pace, dots }, i) => (
+          <g key={pace}>
+            <Traffic path={into(agents[i]!.x)} pace={pace} dots={dots} className="fill-faint" />
+            <Traffic path={outOf(tools[3 - i]!.x)} pace={pace} dots={dots} className="fill-primary" />
+          </g>
+        ))}
+        {scenes.map(({ from, agent, verdicts, leaves }) => (
+          <g key={from}>
+            <Travel path={into(agent.x)} from={from + 0.05} to={from + 1.2} className={marks[verdicts[0]!.tone]} />
+            {leaves && <Travel path={outOf(tools[0].x)} from={from + leaves} to={from + leaves + 1.3} className={marks.ok} />}
           </g>
         ))}
       </g>
-      <g className="hidden motion-reduce:block">
-        <Ticket scene={held} still />
+
+      <Ends items={agents} y={36} />
+      <Ends items={tools} y={752} />
+
+      <g transform="translate(8 236)">
+        <Panel width={232} height={190} />
+        <circle cx="27" cy="33" r="4" className="fill-ok-mark" />
+        <text x="40" y="38" className="fill-muted-foreground text-[15px]">
+          Today
+        </text>
+        {counts.map(([name, count, colour], i) => (
+          <g key={name}>
+            <text x="22" y={74 + i * 31} className="fill-muted-foreground text-[15px]">
+              {name}
+            </text>
+            <text x="210" y={74 + i * 31} textAnchor="end" className={`font-mono text-[15.5px] ${colour}`}>
+              {count}
+            </text>
+          </g>
+        ))}
       </g>
+      <g transform="translate(8 446)">
+        <Panel width={232} height={118} />
+        <text x="22" y="36" className="fill-muted-foreground text-[15px]">
+          Refund limit
+        </text>
+        <rect x="22" y="54" width="188" height="7" rx="3.5" className="fill-foreground/7" />
+        <rect x="22" y="54" width="120" height="7" rx="3.5" className="fill-primary" />
+        <text x="22" y="92" className="fill-foreground font-mono text-[13.5px]">
+          $640.00 of $1,000.00
+        </text>
+      </g>
+      <g transform={`translate(${card.x} 312)`}>
+        <Panel width={card.width} height={178} />
+        <path d="M22 129h218" className="stroke-border" />
+        <g className="motion-reduce:hidden">
+          {scenes.map((scene) => (
+            <Ticket key={scene.from} scene={scene} />
+          ))}
+        </g>
+        <g className="hidden motion-reduce:block">
+          <Ticket scene={held} still />
+        </g>
+      </g>
+      <text x="440" y="862" textAnchor="middle" className="fill-faint font-mono text-[13px]">
+        Example traffic
+      </text>
     </svg>
   );
 }

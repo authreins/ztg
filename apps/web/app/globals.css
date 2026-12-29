@@ -10,13 +10,13 @@
   --color-muted: #f5f5f6;
   --color-muted-foreground: #55575f;
   --color-faint: #6c6e77;
-  --color-border: #e4e4e7;
-  --color-ring: #2456e6;
-  --color-ring-soft: #ebf0fe;
+  --color-border: #e7e7ec;
+  --color-ring: #5548e0;
+  --color-ring-soft: #f1f0fd;
   --color-white: #fff;
-  --color-canvas: #f3f3f5;
-  --color-primary: #2456e6;
-  --color-primary-strong: #1c48c9;
+  --color-canvas: #f7f7f9;
+  --color-primary: #5548e0;
+  --color-primary-strong: #463ac9;
   --color-primary-foreground: #fff;
   --color-deep: #2a2b30;
   --color-deep-foreground: #f4f4f5;
@@ -30,13 +30,10 @@
   --color-ok-mark: #0b8f68;
   --color-wait-mark: #d98a00;
   --color-no-mark: #d02a52;
-  /* For the coloured stage and the soft dark parts. */
-  --color-denied: #ffb3c0;
   --shadow-xs: 0 1px 2px rgb(18 19 23 / 0.05);
-  --shadow-button: 0 1px 2px rgb(20 50 150 / 0.35), inset 0 1px 0 rgb(255 255 255 / 0.18);
-  --shadow-sheet: 0 0 0 1px rgb(18 19 23 / 0.05), 0 1px 3px rgb(18 19 23 / 0.06);
-  --shadow-card: 0 1px 2px rgb(18 19 23 / 0.05), 0 16px 40px -18px rgb(18 19 23 / 0.22);
-  --shadow-ticket: 0 24px 48px -20px rgb(10 30 100 / 0.45);
+  --shadow-button: 0 1px 2px rgb(60 48 180 / 0.3), 0 8px 18px -10px rgb(85 72 224 / 0.6);
+  --shadow-sheet: 0 0 0 1px rgb(18 19 23 / 0.06), 0 1px 3px rgb(18 19 23 / 0.07);
+  --shadow-card: 0 1px 2px rgb(18 19 23 / 0.04), 0 18px 44px -20px rgb(75 62 190 / 0.24);
 }
 
 @theme inline {
@@ -52,10 +49,17 @@
     outline: 2px solid var(--color-ring);
     outline-offset: 2px;
   }
-  /* The browser's own arrow sticks to the edge, whatever the padding. */
-  .stage {
-    background: linear-gradient(172deg, #1a3fb8 0%, #2456e6 42%, #5b8cf7 78%, #a9c6ff 100%);
+  /* A breath of colour at the top of a white ground. */
+  .glow {
+    background:
+      radial-gradient(56rem 26rem at 88% -8rem, rgb(85 72 224 / 0.1), transparent 70%),
+      radial-gradient(48rem 22rem at 18% -10rem, rgb(56 160 240 / 0.08), transparent 70%),
+      #fcfcfd;
   }
+  .glow-middle {
+    background: radial-gradient(26rem 15rem at 50% 0, rgb(85 72 224 / 0.1), transparent 72%), #fff;
+  }
+  /* The browser's own arrow sticks to the edge, whatever the padding. */
   select {
     appearance: none;
     padding-right: 2.5rem;

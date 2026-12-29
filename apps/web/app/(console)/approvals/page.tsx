@@ -1,7 +1,6 @@
 import type { Metadata } from "next";
-import { Icon } from "@/components/icon";
 import { Time } from "@/components/time";
-import { Arguments, Card, Empty, Facts, Note, Outcome, PageHead, Pill, Rows, Stage, Tabs, Way } from "@/components/ui";
+import { Arguments, Card, Empty, Facts, Note, Outcome, PageHead, Pill, Rows, Tabs, Way } from "@/components/ui";
 import { callTitle, type Tone } from "@/lib/calls";
 import { can, load, requireUser } from "@/lib/session";
 import type { Approval, ApprovalState, Call, CallInDoubt } from "@/lib/types";
@@ -34,39 +33,32 @@ export default async function ApprovalsPage({ searchParams }: Props) {
 }
 
 function Waiting({ approvals, mayDecide }: { approvals: Approval[]; mayDecide: boolean }) {
+  if (approvals.length === 0) {
+    return (
+      <Empty icon="check" title="Nobody is waiting">
+        New requests show up here by themselves.
+      </Empty>
+    );
+  }
   return (
     <>
-      <Stage className="p-3 sm:p-8 lg:p-10">
-        {approvals.length === 0 ? (
-          <div className="flex min-h-80 flex-col items-center justify-center text-center">
-            <span className="grid size-17 place-items-center rounded-[22px] bg-deep shadow-ticket ring-6 ring-white/20">
-              <Icon name="check" className="size-7.5" />
-            </span>
-            <h2 className="mt-6 text-[26px] font-semibold tracking-[-0.03em]">Nobody is waiting</h2>
-            <p className="mt-1 text-white">New requests show up here by themselves.</p>
+      {approvals.map((a) => (
+        <article key={a.id} className="grid grid-cols-[minmax(0,1fr)] gap-x-9 gap-y-6 rounded-[24px] border border-border bg-card p-5 shadow-card sm:p-8 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]">
+          <div className="flex flex-col gap-6">
+            <CallHead call={a} />
+            <p className="flex items-start gap-3 text-[15px] break-words">
+              <Outcome tone="wait" className="size-8 rounded-lg" />
+              <span className="min-w-0 pt-1">
+                Held by the rule{(a.rule_ids?.length ?? 0) > 1 && "s"} <span className="font-mono text-[13px]">{a.rule_ids?.join(", ")}</span>
+              </span>
+            </p>
+            <div className="mt-auto">
+              <Decide id={a.id} asked={a.requested_at} expires={a.expires_at} title={callTitle(a)} mayDecide={mayDecide} />
+            </div>
           </div>
-        ) : (
-          <div className="mx-auto flex max-w-[960px] flex-col gap-5">
-            {approvals.map((a) => (
-              <article key={a.id} className="grid grid-cols-[minmax(0,1fr)] gap-x-9 gap-y-6 rounded-[24px] bg-card p-5 text-foreground shadow-ticket sm:p-8 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]">
-                <div className="flex flex-col gap-6">
-                  <CallHead call={a} />
-                  <p className="flex items-start gap-3 text-[15px] break-words">
-                    <Outcome tone="wait" className="size-8 rounded-lg" />
-                    <span className="min-w-0 pt-1">
-                      Held by the rule{(a.rule_ids?.length ?? 0) > 1 && "s"} <span className="font-mono text-[13px]">{a.rule_ids?.join(", ")}</span>
-                    </span>
-                  </p>
-                  <div className="mt-auto">
-                    <Decide id={a.id} asked={a.requested_at} expires={a.expires_at} title={callTitle(a)} mayDecide={mayDecide} />
-                  </div>
-                </div>
-                <Sent call={a} title="What it wants to send to" />
-              </article>
-            ))}
-          </div>
-        )}
-      </Stage>
+          <Sent call={a} title="What it wants to send" />
+        </article>
+      ))}
       <p className="text-sm text-muted-foreground">An approval covers this exact call, once. If the agent changes anything, it has to ask again.</p>
     </>
   );
@@ -85,10 +77,8 @@ function CallHead({ call }: { call: Call }) {
 function Sent({ call, title }: { call: Call; title: string }) {
   return (
     <div className="flex min-w-0 flex-col gap-2.5">
-      <h3 className="text-sm break-words text-muted-foreground">
-        {title} <span className="font-mono text-[13px] text-foreground">{call.tool}</span>
-      </h3>
-      <Arguments value={call.redacted_args} />
+      <h3 className="text-sm text-muted-foreground">{title}</h3>
+      <Arguments title={`${call.connector} · ${call.tool}`} value={call.redacted_args} />
     </div>
   );
 }
@@ -124,7 +114,7 @@ function InDoubt({ calls, mayDecide }: { calls: CallInDoubt[]; mayDecide: boolea
                 </div>
               )}
             </div>
-            <Sent call={c} title="What it sent to" />
+            <Sent call={c} title="What it sent" />
           </div>
         </Card>
       ))}

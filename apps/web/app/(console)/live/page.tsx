@@ -1,7 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { Icon, type IconName } from "@/components/icon";
-import { Stage } from "@/components/ui";
 import { load, requireUser } from "@/lib/session";
 import type { Agent, AuditRow, Connectors, Policy } from "@/lib/types";
 import { Live } from "./live";
@@ -26,28 +25,30 @@ async function Start() {
   ];
   const next = steps.findIndex((s) => !s.done);
   return (
-    <Stage side className="p-5 sm:p-9">
-      <h2 className="text-[26px] leading-tight font-semibold tracking-[-0.03em] sm:text-[32px]">Five steps to the first call</h2>
-      <p className="mt-1.5 max-w-[520px] text-white">Once an agent calls a tool, you see here what it asked for and what the gate said.</p>
-      <ol className="mt-7 flex max-w-[620px] flex-col rounded-[22px] bg-card p-2 text-foreground shadow-ticket">
+    <section className="overflow-clip rounded-[20px] border border-border bg-card shadow-xs">
+      <div className="glow border-b border-border px-5 py-7 sm:px-7">
+        <h2 className="text-[24px] leading-tight font-semibold tracking-[-0.03em]">Five steps to the first call</h2>
+        <p className="mt-1.5 max-w-[560px] text-muted-foreground">Once an agent calls a tool, you see here what it asked for and what the gate said.</p>
+      </div>
+      <ol>
         {steps.map((s, i) => (
-          <li key={s.title}>
-            <Link href={s.href} aria-current={i === next ? "step" : undefined} className="group flex items-center gap-4 rounded-2xl px-3.5 py-3 hover:bg-canvas aria-[current]:bg-ring-soft">
-              <span className={`grid size-10 shrink-0 place-items-center rounded-xl ${s.done ? "bg-ok-soft text-ok" : i === next ? "bg-primary text-white" : "bg-muted text-muted-foreground"}`}>
+          <li key={s.title} className="border-b border-border last:border-0">
+            <Link href={s.href} aria-current={i === next ? "step" : undefined} className="group flex items-center gap-4 px-5 py-4 transition-colors hover:bg-canvas focus-visible:-outline-offset-2 sm:px-7">
+              <span className={`grid size-11 shrink-0 place-items-center rounded-[14px] ${s.done ? "bg-ok-soft text-ok" : i === next ? "bg-ring-soft text-primary" : "bg-canvas text-muted-foreground"}`}>
                 <Icon name={s.done ? "check" : s.icon} />
               </span>
               <span className="min-w-0 flex-1">
-                <span className="block font-medium">
-                  {s.title}
-                  {s.done && <span className="sr-only">, done</span>}
-                </span>
-                <span className="block text-sm text-muted-foreground">{s.text}</span>
+                <span className="block font-medium">{s.title}</span>
+                <span className="block text-[14.5px] text-muted-foreground">{s.text}</span>
               </span>
-              <Icon name="chevron" className="size-4.5 text-faint transition-transform group-hover:translate-x-0.5" />
+              <span className={`flex items-center gap-1.5 text-sm whitespace-nowrap ${i === next ? "font-medium text-primary" : "text-muted-foreground"}`}>
+                {s.done ? "Done" : i === next ? "Start" : `Step ${i + 1}`}
+                {i === next && <Icon name="arrow" className="size-4 transition-transform group-hover:translate-x-0.5" />}
+              </span>
             </Link>
           </li>
         ))}
       </ol>
-    </Stage>
+    </section>
   );
 }

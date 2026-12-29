@@ -48,7 +48,7 @@ export function Publish({ policy, admin }: { policy: Policy; admin: boolean }) {
   }
   if (!policy.changed && !policy.problem && policy.active) {
     return (
-      <section className="flex flex-wrap items-center gap-4 rounded-[20px] bg-canvas p-4 sm:px-5">
+      <section className="flex flex-wrap items-center gap-4 rounded-[20px] border border-border bg-card p-4 shadow-xs sm:px-5">
         <span className="grid size-11 place-items-center rounded-[14px] bg-ok-soft text-ok">
           <Icon name="shield" className="size-6" />
         </span>
@@ -68,7 +68,7 @@ export function Publish({ policy, admin }: { policy: Policy; admin: boolean }) {
     <Card
       title={policy.active ? "Not published yet" : "Your first policy"}
       hint={policy.active ? "This is what would change. Agents don’t see it until you publish." : "This is what your agents could do. Nothing is in effect until you publish."}
-      className="border-primary/35 ring-4 ring-ring-soft"
+      className="border-primary/30"
       action={
         <div className="flex flex-wrap items-center gap-3">
           {status}
@@ -106,14 +106,14 @@ export function Publish({ policy, admin }: { policy: Policy; admin: boolean }) {
               {minus.length > 0 && `${minus.length} removed`}
             </span>
           </summary>
-          <ul className="mt-3.5 max-h-96 overflow-y-auto rounded-2xl bg-deep px-4.5 py-4 font-mono text-[13px] leading-relaxed text-deep-foreground">
+          <ul className="mt-3.5 max-h-96 overflow-y-auto rounded-2xl border border-border bg-card py-2 font-mono text-[13px] leading-relaxed">
             {minus.map((line) => (
-              <li key={line} className="break-words text-[#fda4af]">
+              <li key={line} className="bg-destructive-soft px-4.5 py-1 break-words text-destructive">
                 <span className="sr-only">Removed: </span>- {line}
               </li>
             ))}
             {plus.map((line) => (
-              <li key={line} className="break-words text-[#6ee7b7]">
+              <li key={line} className="bg-ok-soft px-4.5 py-1 break-words text-ok">
                 <span className="sr-only">Added: </span>+ {line}
               </li>
             ))}

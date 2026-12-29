@@ -1,5 +1,4 @@
 import Link from "next/link";
-import { Gate } from "@/components/flow";
 import { Icon, type IconName } from "@/components/icon";
 import type { Tone } from "@/lib/calls";
 
@@ -8,10 +7,15 @@ export function PageHead({ title, children, action, back, icon, status }: { titl
     <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-4">
       <div className="min-w-0">
         {back && (
-          <Link href={back.href} className="mb-4 -ml-1 inline-flex items-center gap-1.5 rounded-lg px-1 text-sm font-medium text-muted-foreground hover:text-foreground">
-            <Icon name="back" className="size-4" />
-            {back.label}
-          </Link>
+          <nav aria-label="Where you are" className="mb-5 flex items-center gap-2 text-sm text-muted-foreground">
+            <Link href={back.href} className="rounded-md hover:text-foreground">
+              {back.label}
+            </Link>
+            <Icon name="chevron" className="size-3.5 text-faint" />
+            <span aria-current="page" className="min-w-0 truncate font-medium text-foreground">
+              {title}
+            </span>
+          </nav>
         )}
         <div className="flex items-center gap-4">
           {icon}
@@ -29,15 +33,20 @@ export function PageHead({ title, children, action, back, icon, status }: { titl
   );
 }
 
-/** The coloured ground of the sign-in page, for the one thing on a page that matters most. side keeps the gate out of the way of text. */
-export function Stage({ children, side, className = "" }: { children: React.ReactNode; side?: boolean; className?: string }) {
+/** A dark title bar over light contents, for what a machine says. */
+export function Window({ title, children, className = "" }: { title: React.ReactNode; children: React.ReactNode; className?: string }) {
   return (
-    <section className={`stage relative isolate overflow-clip rounded-[24px] text-white ${className}`}>
-      <div className={`absolute inset-0 -z-10 ${side ? "left-auto w-1/2 mask-l-from-50% max-md:hidden" : ""}`}>
-        <Gate />
+    <div className={`min-w-0 overflow-clip rounded-2xl border border-border bg-card ${className}`}>
+      <div className="-m-px flex items-center gap-3 bg-deep px-4 py-2.5 font-mono text-[13px] text-deep-foreground">
+        <span aria-hidden="true" className="flex gap-1.5">
+          <span className="size-2 rounded-full bg-white/70" />
+          <span className="size-2 rounded-full bg-white/45" />
+          <span className="size-2 rounded-full bg-white/25" />
+        </span>
+        <span className="min-w-0 truncate">{title}</span>
       </div>
       {children}
-    </section>
+    </div>
   );
 }
 
@@ -66,8 +75,8 @@ export function Rows({ children }: { children: React.ReactNode }) {
 /** What a page shows when it has nothing yet. */
 export function Empty({ icon, title, children, action }: { icon: IconName; title: string; children: React.ReactNode; action?: React.ReactNode }) {
   return (
-    <section className="flex flex-col items-center rounded-[24px] bg-canvas px-6 py-18 text-center">
-      <span className="grid size-14 place-items-center rounded-2xl bg-card text-primary shadow-card">
+    <section className="glow-middle flex flex-col items-center rounded-[20px] border border-border px-6 py-20 text-center shadow-xs">
+      <span className="grid size-14 place-items-center rounded-2xl bg-card text-primary shadow-card ring-1 ring-border">
         <Icon name={icon} className="size-6.5" />
       </span>
       <h2 className="mt-5 text-xl font-semibold tracking-[-0.02em]">{title}</h2>
@@ -104,14 +113,10 @@ export function Outcome({ tone, className = "size-9 rounded-xl" }: { tone: Tone;
   );
 }
 
-// None of the colours that stand for an outcome.
-const tints = ["bg-ring-soft text-primary", "bg-primary text-white", "bg-canvas text-foreground"];
-
-/** A connector's first letter, always in the same colour. */
+/** The first letter of a connector. */
 export function Letter({ name, className = "size-11 rounded-[14px] text-lg" }: { name: string; className?: string }) {
-  const sum = [...name].reduce((total, c) => total + c.charCodeAt(0), 0);
   return (
-    <span aria-hidden="true" className={`grid shrink-0 place-items-center font-semibold uppercase ${tints[sum % tints.length]} ${className}`}>
+    <span aria-hidden="true" className={`grid shrink-0 place-items-center bg-canvas font-semibold uppercase ring-1 ring-border ${className}`}>
       {name.slice(0, 1)}
     </span>
   );
@@ -119,7 +124,7 @@ export function Letter({ name, className = "size-11 rounded-[14px] text-lg" }: {
 
 export function Badge({ icon, className = "size-11 rounded-[14px]" }: { icon: IconName; className?: string }) {
   return (
-    <span className={`grid shrink-0 place-items-center bg-deep text-white ${className}`}>
+    <span className={`grid shrink-0 place-items-center bg-ring-soft text-primary ${className}`}>
       <Icon name={icon} className="size-1/2" />
     </span>
   );
@@ -159,7 +164,7 @@ export function Problem({ error, before }: { error: { message: string } | null; 
 }
 
 export function Code({ children, className = "" }: { children: React.ReactNode; className?: string }) {
-  return <pre className={`rounded-2xl bg-deep px-4.5 py-4 font-mono text-[13px] leading-relaxed break-words whitespace-pre-wrap text-deep-foreground ${className}`}>{children}</pre>;
+  return <pre className={`rounded-2xl border border-border bg-canvas px-4.5 py-4 font-mono text-[13px] leading-relaxed break-words whitespace-pre-wrap ${className}`}>{children}</pre>;
 }
 
 export function Facts({ rows }: { rows: [string, React.ReactNode][] }) {
@@ -198,17 +203,22 @@ export function Tabs({ label, items }: { label: string; items: { href: string; l
 export function Way({ from, to }: { from: string; to: string }) {
   return (
     <p className="flex min-w-0 flex-wrap items-center gap-2 text-sm font-medium">
-      <span className="inline-flex min-w-0 items-center gap-1.5 rounded-lg bg-canvas px-2.5 py-1">
-        <Icon name="agents" className="size-4 text-muted-foreground" />
-        <span className="break-all">{from}</span>
-      </span>
-      <Icon name="arrow" className="size-4 text-faint" />
+      <Chip icon="agents" text={from} />
+      <span aria-hidden="true" className="w-6 border-t border-dashed border-faint/60" />
       <span className="sr-only">to</span>
-      <span className="inline-flex min-w-0 items-center gap-1.5 rounded-lg bg-canvas px-2.5 py-1">
-        <Icon name="connectors" className="size-4 text-muted-foreground" />
-        <span className="break-all">{to}</span>
-      </span>
+      <Chip icon="connectors" text={to} />
     </p>
+  );
+}
+
+function Chip({ icon, text }: { icon: IconName; text: string }) {
+  return (
+    <span className="inline-flex min-w-0 items-center gap-2 rounded-xl border border-border bg-card py-1 pr-3 pl-1 shadow-xs">
+      <span className="grid size-6.5 shrink-0 place-items-center rounded-lg bg-canvas">
+        <Icon name={icon} className="size-4" />
+      </span>
+      <span className="break-all">{text}</span>
+    </span>
   );
 }
 
@@ -220,23 +230,23 @@ function flatten(value: unknown, path = ""): [string, string][] {
 }
 
 /** The exact arguments of a call, one under the other, and as the JSON that was sent. */
-export function Arguments({ value }: { value: unknown }) {
+export function Arguments({ value, title }: { value: unknown; title: string }) {
   const rows = value === undefined || value === null || (typeof value === "object" && Object.keys(value).length === 0) ? [] : flatten(value);
   if (rows.length === 0) return <p className="text-sm text-muted-foreground">The call has no arguments.</p>;
   return (
-    <div className="rounded-2xl bg-deep px-4.5 py-2 text-deep-foreground">
+    <Window title={title}>
       <dl className="font-mono text-[13px]">
         {rows.map(([name, text]) => (
-          <div key={name} className="flex flex-wrap justify-between gap-x-5 gap-y-0.5 border-b border-white/8 py-2.5">
-            <dt className="break-all text-white/65">{name || "value"}</dt>
+          <div key={name} className="flex flex-wrap justify-between gap-x-5 gap-y-0.5 border-b border-border px-4 py-2.5">
+            <dt className="break-all text-muted-foreground">{name || "value"}</dt>
             <dd className="break-all">{text}</dd>
           </div>
         ))}
       </dl>
-      <details className="py-2 text-[13px]">
-        <summary className="cursor-pointer text-white/65 hover:text-white">As JSON</summary>
+      <details className="px-4 py-2.5 text-[13px]">
+        <summary className="cursor-pointer text-muted-foreground hover:text-foreground">As JSON</summary>
         <pre className="mt-2 font-mono leading-relaxed break-words whitespace-pre-wrap">{JSON.stringify(value, null, 2)}</pre>
       </details>
-    </div>
+    </Window>
   );
 }

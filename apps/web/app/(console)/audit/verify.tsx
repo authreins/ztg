@@ -12,11 +12,11 @@ export function Verify() {
   const [error, setError] = useState<ApiError | null>(null);
   const rows = answer && `${answer.verified.toLocaleString("en-US")} ${answer.verified === 1 ? "row" : "rows"}`;
   return (
-    <section className="flex flex-wrap items-center justify-between gap-x-7 gap-y-5 rounded-[24px] bg-deep px-5 py-7 text-deep-foreground sm:px-8">
-      <Chain colour={error || !answer ? "stroke-white/40" : answer.ok ? "stroke-[#34d399]" : "stroke-denied"} />
+    <section className="flex flex-wrap items-center justify-between gap-x-7 gap-y-5 rounded-[20px] border border-border bg-card px-5 py-6 shadow-xs sm:px-7">
+      <Chain colour={error || !answer ? "stroke-faint/50" : answer.ok ? "stroke-ok-mark" : "stroke-no-mark"} />
       <div role="status" className="min-w-0 flex-1 basis-80">
         <h2 className="text-2xl leading-tight font-semibold tracking-[-0.03em]">{error ? "The check did not run" : !answer ? "Is the log intact?" : answer.ok ? "The log is intact" : "The log was changed"}</h2>
-        <p className="mt-1.5 max-w-[600px] break-words text-white/80">
+        <p className="mt-1.5 max-w-[600px] break-words text-muted-foreground">
           {error
             ? error.message
             : !answer
@@ -25,10 +25,9 @@ export function Verify() {
                 ? `${rows} checked. The check can’t tell if somebody cut off the newest rows, unless you keep a copy of the last hash somewhere else.`
                 : `Only the first ${rows} are in order. ${answer.problem}`}
         </p>
-        {answer && <p className="mt-2 font-mono text-[13px] break-all text-white/70">Last hash: {answer.hash}</p>}
+        {answer && <p className="mt-2 font-mono text-[13px] break-all text-muted-foreground">Last hash: {answer.hash}</p>}
       </div>
       <Button
-        className="min-h-12 border-card bg-card px-5 text-foreground"
         disabled={busy}
         onClick={async () => {
           setBusy(true);
