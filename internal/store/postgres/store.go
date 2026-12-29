@@ -8,9 +8,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/authreins/ztg/internal/audit"
@@ -52,7 +54,16 @@ func Open(ctx context.Context, url string) (*Store, error) {
 func (s *Store) Close() { s.pool.Close() }
 
 func connect(ctx context.Context, url string) (*pgxpool.Pool, error) {
-	pool, err := pgxpool.New(ctx, url)
+	cfg, err := pgxpool.ParseConfig(url)
+	if err != nil {
+		return nil, fmt.Errorf("connect to Postgres: %w", err)
+	}
+	cfg.AfterConnect = func(_ context.Context, c *pgx.Conn) error {
+		// Otherwise times arrive in the server's own time zone.
+		c.TypeMap().RegisterType(&pgtype.Type{Name: "timestamptz", OID: pgtype.TimestamptzOID, Codec: &pgtype.TimestamptzCodec{ScanLocation: time.UTC}})
+		return nil
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("connect to Postgres: %w", err)
 	}
@@ -146,10 +157,18 @@ func (s *Store) CopyTemplate(ctx context.Context, name string, source []byte) (c
 	return packID, nil
 }
 
+// Publication says how a policy version came about.
+type Publication struct {
+	// By is zero if nobody signed in for it.
+	By contracts.UserID
+	// Restores is the older version that a rollback brings back, or zero.
+	Restores int64
+}
+
 // PublishPolicy makes the next policy version active and queues it for the runtimes, in
 // one transaction. build gets the new version number and returns the signed bundle and
 // the ID of the key that signed it. Publishes of one tenant wait for each other.
-func (s *Store) PublishPolicy(ctx context.Context, build func(q *sqlcgen.Queries, version int64) (contracts.SignedBundle, string, error)) (int64, error) {
+func (s *Store) PublishPolicy(ctx context.Context, p Publication, build func(q *sqlcgen.Queries, version int64) (contracts.SignedBundle, string, error)) (int64, error) {
 	var version int64
 	err := s.InTenant(ctx, func(id contracts.TenantID, q *sqlcgen.Queries) error {
 		active, err := q.LockPolicyState(ctx, id)
@@ -170,7 +189,7 @@ func (s *Store) PublishPolicy(ctx context.Context, build func(q *sqlcgen.Queries
 		}
 		if err := q.InsertPolicyVersion(ctx, sqlcgen.InsertPolicyVersionParams{
 			TenantID: id, Version: version, PolicySha256: b.PolicySHA256,
-			Payload: signed.Payload, Signature: signed.Signature, Kid: kid,
+			Payload: signed.Payload, Signature: signed.Signature, Kid: kid, CreatedBy: optional(p.By), Restores: optional(p.Restores),
 		}); err != nil {
 			return fmt.Errorf("save policy version: %w", err)
 		}
@@ -301,18 +320,15 @@ func (s *Store) DecideApproval(ctx context.Context, key auth.SigningKey, id cont
 }
 
 // SetKillSwitch turns a target off or on and queues the change for Redis. Repeating a
-// change does nothing.
-func (s *Store) SetKillSwitch(ctx context.Context, k engine.KillSwitch, reason string) error {
+// change does nothing. by is zero if nobody signed in for it.
+func (s *Store) SetKillSwitch(ctx context.Context, k engine.KillSwitch, by contracts.UserID, reason string) error {
 	if _, err := k.Target.Key(); err != nil {
 		return err
 	}
 	if !k.On && k.Target.Permanent() {
 		return ErrPermanent
 	}
-	var agent *contracts.AgentID
-	if !k.Target.Agent.IsZero() {
-		agent = &k.Target.Agent
-	}
+	agent := optional(k.Target.Agent)
 	var token *string
 	if !k.Target.Token.IsZero() {
 		token = new(k.Target.Token.String())
@@ -335,15 +351,23 @@ func (s *Store) SetKillSwitch(ctx context.Context, k engine.KillSwitch, reason s
 			return err
 		}
 		if k.On {
-			err = q.InsertRevocation(ctx, sqlcgen.InsertRevocationParams{TenantID: id, Scope: k.Target.Scope, AgentID: agent, TokenID: token, Reason: reason, Version: version})
+			err = q.InsertRevocation(ctx, sqlcgen.InsertRevocationParams{TenantID: id, Scope: k.Target.Scope, AgentID: agent, TokenID: token, Reason: reason, Version: version, CreatedBy: optional(by)})
 		} else {
-			err = q.LiftRevocation(ctx, sqlcgen.LiftRevocationParams{TenantID: id, Scope: k.Target.Scope, AgentID: agent, Version: version})
+			err = q.LiftRevocation(ctx, sqlcgen.LiftRevocationParams{TenantID: id, Scope: k.Target.Scope, AgentID: agent, Version: version, LiftedBy: optional(by)})
 		}
 		if err != nil {
 			return fmt.Errorf("save kill-switch: %w", err)
 		}
 		return nil
 	})
+}
+
+// optional returns nil for a zero value, which Postgres stores as NULL.
+func optional[T comparable](v T) *T {
+	if v == *new(T) {
+		return nil
+	}
+	return &v
 }
 
 // queue returns the event's ID, which orders the changes of a tenant.

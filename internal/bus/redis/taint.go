@@ -53,6 +53,20 @@ func (b *Bus) Tainted(ctx context.Context, tenant contracts.TenantID, agent cont
 	return tainted.Val(), nil
 }
 
+// AnyTaint reports whether an agent is tainted for anyone it acts for, to show it to people.
+func (b *Bus) AnyTaint(ctx context.Context, tenant contracts.TenantID, agent contracts.AgentID) (bool, error) {
+	pipe := b.rdb.Pipeline()
+	ready := pipe.Exists(ctx, tenantPrefix(tenant)+"coord:ready")
+	fields := pipe.HKeys(ctx, taintKey(tenant, agent)) // unlike HLEN, it never counts expired ones
+	if _, err := pipe.Exec(ctx); err != nil {
+		return true, unavailable(err)
+	}
+	if ready.Val() == 0 {
+		return true, engine.ErrCoordUninitialized
+	}
+	return len(fields.Val()) > 0, nil
+}
+
 // ClearTaint removes an agent's taint for everyone it acts for.
 func (b *Bus) ClearTaint(ctx context.Context, tenant contracts.TenantID, agent contracts.AgentID) error {
 	if err := b.rdb.Del(ctx, taintKey(tenant, agent)).Err(); err != nil {

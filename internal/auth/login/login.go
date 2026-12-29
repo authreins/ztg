@@ -12,13 +12,13 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"net/url"
 	"runtime"
 	"strings"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
 
+	"github.com/authreins/ztg/internal/httpjson"
 	"github.com/authreins/ztg/internal/tenant"
 	"github.com/authreins/ztg/pkg/contracts"
 	"github.com/authreins/ztg/pkg/ext"
@@ -124,9 +124,9 @@ type Local struct {
 var _ ext.AuthProvider = (*Local)(nil)
 
 func New(cfg Config) (*Local, error) {
-	u, err := url.Parse(cfg.PublicURL)
-	if err != nil || u.Host == "" || u.Scheme != "https" && u.Scheme != "http" {
-		return nil, fmt.Errorf("the public URL %q must start with https:// or http://", cfg.PublicURL)
+	origin, err := httpjson.Origin(cfg.PublicURL)
+	if err != nil {
+		return nil, err
 	}
 	if cfg.Tenant.IsZero() || cfg.Store == nil || normalizeCode(cfg.SetupCode) == "" || cfg.Log == nil || cfg.Now == nil {
 		return nil, errors.New("the local login is not fully configured")
@@ -137,7 +137,7 @@ func New(cfg Config) (*Local, error) {
 		return nil, fmt.Errorf("prepare the local login: %w", err)
 	}
 	return &Local{
-		Config: cfg, origin: u.Scheme + "://" + u.Host, secure: u.Scheme == "https",
+		Config: cfg, origin: origin, secure: strings.HasPrefix(origin, "https:"),
 		decoy: decoy, slots: make(chan struct{}, max(1, runtime.GOMAXPROCS(0)/2)),
 	}, nil
 }

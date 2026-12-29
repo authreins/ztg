@@ -23,7 +23,7 @@ authreins/                              # Local workspace folder (NOT a Git repo
 │   ├── pkg/ext/                        # Public extension interfaces + fail-closed Noop* defaults (no pgx/redis/internal)
 │   ├── pkg/app/control/                # Control Plane composition root: NewControlApp(cfg, ControlHooks)
 │   ├── pkg/app/runtime/                # Runtime Plane composition root: NewRuntimeApp(cfg, RuntimeHooks) — ZERO pgx
-│   ├── internal/                       # Compiler-blocked domain packages (tenant, auth, policy, engine, proxy, secrets, audit, store/postgres, bus/redis)
+│   ├── internal/                       # Compiler-blocked domain packages (tenant, auth, policy, engine, proxy, secrets, audit, httpjson, store/postgres, bus/redis)
 │   ├── packs/                          # Embedded YAML Starter Packs (stripe-safe, alpaca-defensive, twilio-anti-fraud)
 │   ├── cmd/                            # Thin ~40-line shells (ztg-control, ztg-runtime, ztg-ctl)
 │   ├── apps/web/                       # Next.js 16 console (reads GET /api/v1/capabilities)
@@ -34,7 +34,7 @@ authreins/                              # Local workspace folder (NOT a Git repo
 ### Public Extension Seam (`pkg/ext` & `pkg/app/*`)
 * **`pkg/app` is strictly split into `pkg/app/control` and `pkg/app/runtime`** so `cmd/ztg-runtime` never transitively links `internal/store/postgres` or `pgx/v5` (`depguard` in `.golangci.yml` blocks direct imports; `make boundaries` blocks indirect ones).
 * **`pkg/ext` exposes compact, fail-closed contracts:** `Entitlements` (OSS defaults return `false` for all EE flags), `AuthProvider`, `AuditSink`, `ApprovalNotifier`, `SecretResolver`, `ControlHooks`, and `RuntimeHooks`.
-* **Server-Side Capability Gating:** `ztg-control` exposes `GET /api/v1/capabilities` returning `{"edition": "oss", "features": {"sso_saml": false, "scim": false, "custom_rbac": false, "siem_export": false, "multi_approver": false, "compliance_pdf": false}}`. `apps/web` reads this on load so future EE features plug in cleanly without rewriting the OSS console.
+* **Server-Side Capability Gating:** `ztg-control` exposes `GET /api/v1/capabilities` returning `{"edition": "oss", "features": {"sso_saml": false, "scim": false, "custom_rbac": false, "siem_export": false, "multi_approver": false, "compliance_pdf": false}}`. `apps/web` reads this on load so future EE features plug in cleanly without rewriting the OSS console. The edition's name comes from `ControlHooks.Edition`, and it needs a sign-in like every other route.
 
 ---
 
@@ -118,9 +118,17 @@ Any newly discovered upstream MCP tool not yet approved in `ztg.lock.json` is au
    * **Push:** a lease lasts one hour, which is how long runtimes keep working without `ztg-control`. It re-signs and refreshes a bundle once less than half of its lease remains, but only if the stored policy was signed with its own key. **Pull:** `/internal/v1/bundles/*` re-signs on demand, so a polling runtime always gets a fresh lease.
    * The guard is idempotent: when several `ztg-control` replicas renew at once, the longest lease wins and the rest do nothing.
 
+7. **Drafts & Publishing:** agents, packs and guardrails in Postgres are a draft. Editing them changes nothing for the runtimes until an admin publishes.
+   * `GET /api/v1/policy` shows, for each agent, the published and the draft Effective Surface, and a hash of the draft. `POST /api/v1/policy/publish` must send that hash back and is refused with `DRAFT_CHANGED` if anything changed in between, so nobody can publish what they have not seen.
+   * A rollback publishes an older version again under a new number, after checking its signature. The draft stays as it is.
+   * Kill-switches, tokens and clearing a taint take effect at once, without publishing.
+   * The API reports whether the last policy or kill-switch has arrived in Redis (`delivered`), not just that it was saved.
+   * A document is checked in full, including its conditions, when it is saved.
+
 ### 5.2 Delegation Tokens & `context_taint`
 * **Agent Tokens:** Revocable, agent-scoped RFC 8693 Ed25519 JWTs locked to one `agent_id`. Default TTL is **30 days** (`2592000`s) for static MCP client configs (`claude mcp add`, n8n), configurable from **15m to 90d** per agent, with 1-click Rotate/Revoke and instant revocation checks on every call.
 * **Token Claims:** `iss`, `aud` (`ztg-runtime`), `sub` (the console user who delegates), `act.sub` (the agent), `tid`, `jti` (the ID to revoke), `trigger`, `iat`, `exp`, and for a shared bot `human.sub` and `human.groups`. Only EdDSA is accepted, and the URL's tenant and agent must both match. Tokens over 8 KB are refused.
+* **Token Records:** `agent_tokens` keeps each token's ID, name, trigger, person, creator and expiry, never the token. The API shows a new token once. To rotate one, mint a new token, switch the client over and revoke the old one.
 * **Signed Trigger Claim:** `trigger` (`interactive` | `cron` | `webhook`) is stamped into the signed JWT at mint time—never accepted from self-reported headers or tool arguments.
 * **Untrusted-Read Taint (30m Redis TTL):** Triggering an untrusted read sets a 30-minute taint key in Redis:
   * `single_owner` / `autonomous`: field `agent` of `ztg:{tid}:taint:agent:{agent_id}`
@@ -189,6 +197,7 @@ Quotas execute atomically in Redis Lua (`RESERVED -> COMMITTED | RELEASED | IN_D
   * **Default (local login):** one tenant with the slug `default`, created by `ztg-control` on first startup (safe when several replicas start at once). The console does not mention tenants.
   * **Multi-tenant:** a different `ext.AuthProvider` maps each signed-in user's organization to a tenant. This is the default for any custom hooks: only `ext.Defaults()` sets `SingleTenant`, so a build that forgets to configure it keeps the safeguards below. No environment variable changes it. Tenants share the control plane, runtime plane, Postgres and Redis, and are isolated by the rules below.
 * **Identity vs. Authority:** an `ext.AuthProvider` only answers who the user is and which organization they belong to. ZTG stores the role (`admin`, `approver`, `viewer`) and issues its own tenant and user IDs; the provider's IDs are kept only as links. Agent tokens and approvals never depend on the provider.
+* **Roles in the API:** a `viewer` reads everything. An `approver` can also stop things: turn a kill-switch on or revoke a token. Only an `admin` can turn a kill-switch off again or change anything else. Every route names its role in one table, and a route without one refuses everybody.
 * **Local Login (`internal/auth/login`):** the built-in provider, used when `ControlHooks.Auth` is nil. It works only with `SingleTenant`.
   * **First admin:** there is no default password. `ztg-control` prints a setup code while there is no user, and whoever enters it creates the first admin. The code is derived from `ZTG_MASTER_KEY` and the tenant ID, so every replica prints the same one and none is stored. It stops working once a user exists.
   * **Passwords:** bcrypt (cost 12), 12 characters to 72 bytes. bcrypt ignores anything longer, so longer passwords are refused.
@@ -196,7 +205,7 @@ Quotas execute atomically in Redis Lua (`RESERVED -> COMMITTED | RELEASED | IN_D
   * **Sessions:** a random token in an `HttpOnly`, `SameSite=Lax` cookie (`Secure` and `__Host-` over https), of which only the SHA-256 is stored. A session ends after 12 hours, on sign-out, or when the password changes elsewhere. The user and role are read again for every request.
   * **Console:** the browser only talks to the console (`apps/web`), whose `proxy.ts` forwards `/api/v1/*` to `ZTG_CONTROL_URL`, so the cookie belongs to the console's address. It never decides who is signed in: every page asks `ztg-control`.
   * **Lost password:** `ztg-ctl reset-password <email>`, run on the server, sets a random password, ends the user's sessions and clears a lock.
-  * **Other sites:** `http.CrossOriginProtection` refuses requests that change something and come from another origin than the public URL.
+  * **Other sites:** for every route, `http.CrossOriginProtection` refuses requests that change something and come from another origin than the public URL.
 * **Shared-Deployment Safeguards:** in multi-tenant mode, `ztg-control` and `ztg-runtime` refuse to start if `LocalEnvResolver` or `ALLOW_PRIVATE_UPSTREAMS=true` is enabled. Otherwise a tenant could read the server's own secrets or reach its private network. Each runtime also caps every tenant's concurrent calls and held approvals, so one tenant cannot starve the others.
 * **PostgreSQL 18 RLS:** Every tenant-scoped table enforces `FORCE ROW LEVEL SECURITY` using `current_setting('app.current_tenant_id', true)::uuid`. Every DB transaction runs `SET LOCAL app.current_tenant_id = $1` under the non-superuser role `ztg_app` (safe with PgBouncer transaction pooling).
 * **Cross-Tenant Database Access (only two exceptions):**

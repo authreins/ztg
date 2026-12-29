@@ -69,7 +69,7 @@ func TestSwitches(t *testing.T) {
 		{Target: engine.TargetTenant(), On: false}, {Target: token, On: true}, {Target: engine.TargetTenant(), On: true},
 		{Target: engine.TargetAgent(a.agent), On: false}, {Target: engine.TargetAgent(a.agent), On: false},
 	} {
-		if err := a.s.SetKillSwitch(a.ctx, k, ""); err != nil {
+		if err := a.s.SetKillSwitch(a.ctx, k, contracts.UserID{}, ""); err != nil {
 			t.Fatal(err)
 		}
 	}

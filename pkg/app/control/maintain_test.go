@@ -10,6 +10,7 @@ import (
 	"github.com/authreins/ztg/internal/auth"
 	"github.com/authreins/ztg/internal/engine"
 	"github.com/authreins/ztg/internal/policy"
+	"github.com/authreins/ztg/internal/store/postgres"
 	"github.com/authreins/ztg/internal/store/postgres/sqlcgen"
 	"github.com/authreins/ztg/pkg/contracts"
 	"github.com/authreins/ztg/pkg/ext"
@@ -104,7 +105,7 @@ func TestRedisLosesEverything(t *testing.T) {
 	g.wantDeny(waiting, contracts.StatusPendingApproval)
 	other := contracts.NewTokenID()
 	revoked := engine.TargetToken(g.agent, other)
-	if err := g.app.store.SetKillSwitch(g.ctx, engine.KillSwitch{Target: revoked, On: true}, ""); err != nil {
+	if err := g.app.store.SetKillSwitch(g.ctx, engine.KillSwitch{Target: revoked, On: true}, contracts.UserID{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	var before map[string]engine.Switch
@@ -236,7 +237,7 @@ func TestForeignPolicyIsNotRenewed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := g.app.store.PublishPolicy(g.ctx, func(_ *sqlcgen.Queries, version int64) (contracts.SignedBundle, string, error) {
+	if _, err := g.app.store.PublishPolicy(g.ctx, postgres.Publication{}, func(_ *sqlcgen.Queries, version int64) (contracts.SignedBundle, string, error) {
 		b, err := policy.Build(policy.Source{TenantID: g.id, Version: version, IssuedAt: time.Now(), Lease: time.Hour})
 		if err != nil {
 			return contracts.SignedBundle{}, "", err

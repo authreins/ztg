@@ -83,6 +83,7 @@ func TestGrants(t *testing.T) {
 		FROM (SELECT * FROM whole UNION ALL SELECT * FROM cols) g GROUP BY role, relname ORDER BY 1`)
 	want := []string{
 		"ztg_app agent_pack_attachments DELETE INSERT SELECT UPDATE",
+		"ztg_app agent_tokens INSERT SELECT",
 		"ztg_app agents DELETE INSERT SELECT UPDATE",
 		"ztg_app audit_heads INSERT SELECT UPDATE",
 		"ztg_app audit_logs INSERT SELECT",
@@ -93,7 +94,7 @@ func TestGrants(t *testing.T) {
 		"ztg_app policy_packs DELETE INSERT SELECT UPDATE",
 		"ztg_app policy_versions INSERT SELECT",
 		"ztg_app quota_reservations INSERT SELECT UPDATE",
-		"ztg_app revocations INSERT SELECT UPDATE(lifted_at,version)",
+		"ztg_app revocations INSERT SELECT UPDATE(lifted_at,lifted_by,version)",
 		"ztg_app sessions DELETE INSERT SELECT",
 		"ztg_app tenant_policy_state INSERT SELECT UPDATE",
 		"ztg_app tenants INSERT SELECT UPDATE(name,status)",
@@ -360,6 +361,7 @@ func TestTenantIsolation(t *testing.T) {
 				`INSERT INTO connectors (tenant_id, id, slug, kind, profile, base_url, secret_provider) VALUES ($1, $1, 'c', 'mcp', 'p', 'https://example.com', 'mock_sandbox')`,
 				`INSERT INTO policy_packs (tenant_id, id, name, source_yaml) VALUES ($1, $1, 'p', '')`,
 				`INSERT INTO agents (tenant_id, id, slug, name, caller_mode) VALUES ($1, $1, 'a', 'a', 'autonomous')`,
+				`INSERT INTO agent_tokens (tenant_id, id, agent_id, trigger, expires_at) VALUES ($1, $1, $1, 'cron', now())`,
 				`INSERT INTO agent_pack_attachments (tenant_id, agent_id, pack_id) VALUES ($1, $1, $1)`,
 				`INSERT INTO policy_versions (tenant_id, version, policy_sha256, payload, signature, kid) VALUES ($1, 1, repeat('0', 64), '', sha512(''), 'k')`,
 				`INSERT INTO outbox_events (tenant_id, topic, payload, published_at) VALUES ($1, 'policy', '', now())`,
@@ -395,7 +397,7 @@ func TestTenantIsolation(t *testing.T) {
 	}
 	tables := queryStrings(t, admin, `SELECT relname::text FROM pg_class WHERE relnamespace = 'public'::regnamespace
 		AND relkind IN ('r', 'p') AND NOT relispartition AND relname <> 'schema_migrations' ORDER BY relname`)
-	if len(tables) < 16 {
+	if len(tables) < 17 {
 		t.Fatalf("found only %d tables: %v", len(tables), tables)
 	}
 	for _, table := range tables {
@@ -451,7 +453,7 @@ func TestTenantIsolation(t *testing.T) {
 	}
 	for _, sql := range []string{
 		"UPDATE audit_logs SET payload = ''", "DELETE FROM audit_logs", "TRUNCATE audit_logs", "SELECT * FROM audit_logs_default",
-		"UPDATE policy_versions SET payload = ''", "DELETE FROM policy_versions", "DELETE FROM quota_reservations", "UPDATE sessions SET expires_at = now()", "SELECT * FROM outbox_events",
+		"UPDATE policy_versions SET payload = ''", "DELETE FROM policy_versions", "DELETE FROM quota_reservations", "DELETE FROM agent_tokens", "UPDATE agent_tokens SET expires_at = now()", "UPDATE sessions SET expires_at = now()", "SELECT * FROM outbox_events",
 		"UPDATE tenants SET aws_external_id = gen_random_uuid()", "SELECT * FROM schema_migrations",
 		"ALTER TABLE users DISABLE ROW LEVEL SECURITY", "CREATE TABLE x ()", "SET ROLE ztg_outbox_relay",
 	} {

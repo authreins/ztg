@@ -48,6 +48,23 @@ func Build(src Source) (contracts.PolicyBundle, error) {
 		merge(&p, agentPrefix, a.Overrides, false, contracts.QuotaScopeAgent)
 		b.Agents = append(b.Agents, p)
 	}
+	return seal(b)
+}
+
+// Reissue makes a new version out of an older one, for a rollback.
+func Reissue(b contracts.PolicyBundle, version int64, issuedAt time.Time, lease time.Duration) (contracts.PolicyBundle, error) {
+	b.Version, b.IssuedAt, b.LeaseExpiresAt = version, issuedAt, issuedAt.Add(lease)
+	return seal(b)
+}
+
+// Unchanged reports whether two versions hold the same policy.
+func Unchanged(a, b contracts.PolicyBundle) bool {
+	a.Version = b.Version
+	sum, err := policySHA256(a)
+	return err == nil && sum == b.PolicySHA256
+}
+
+func seal(b contracts.PolicyBundle) (contracts.PolicyBundle, error) {
 	var err error
 	if b.PolicySHA256, err = policySHA256(b); err != nil {
 		return contracts.PolicyBundle{}, err

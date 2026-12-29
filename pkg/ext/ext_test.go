@@ -8,7 +8,7 @@ import (
 
 func TestDefaultsGrantNoEntitlements(t *testing.T) {
 	ent := Defaults().Control.Entitlements
-	for _, f := range []Feature{FeatureSSOSAML, FeatureSCIM, FeatureCustomRBAC, FeatureSIEMExport, FeatureMultiApprover, FeatureCompliancePDF, "unknown"} {
+	for _, f := range append(Features(), "unknown") {
 		if ent.Enabled(t.Context(), contracts.NewTenantID(), f) {
 			t.Errorf("default entitlements enable %q", f)
 		}

@@ -159,8 +159,8 @@ func (q *Queries) InsertPolicyState(ctx context.Context, tenantID contracts.Tena
 }
 
 const insertPolicyVersion = `-- name: InsertPolicyVersion :exec
-INSERT INTO policy_versions (tenant_id, version, policy_sha256, payload, signature, kid)
-VALUES ($1, $2, $3, $4, $5, $6)
+INSERT INTO policy_versions (tenant_id, version, policy_sha256, payload, signature, kid, created_by, restores)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 `
 
 type InsertPolicyVersionParams struct {
@@ -170,6 +170,8 @@ type InsertPolicyVersionParams struct {
 	Payload      []byte
 	Signature    []byte
 	Kid          string
+	CreatedBy    *contracts.UserID
+	Restores     *int64
 }
 
 func (q *Queries) InsertPolicyVersion(ctx context.Context, arg InsertPolicyVersionParams) error {
@@ -180,22 +182,25 @@ func (q *Queries) InsertPolicyVersion(ctx context.Context, arg InsertPolicyVersi
 		arg.Payload,
 		arg.Signature,
 		arg.Kid,
+		arg.CreatedBy,
+		arg.Restores,
 	)
 	return err
 }
 
 const insertRevocation = `-- name: InsertRevocation :exec
-INSERT INTO revocations (tenant_id, id, scope, agent_id, token_id, reason, version)
-VALUES ($1, uuidv7(), $2, $3, $4, $5, $6)
+INSERT INTO revocations (tenant_id, id, scope, agent_id, token_id, reason, version, created_by)
+VALUES ($1, uuidv7(), $2, $3, $4, $5, $6, $7)
 `
 
 type InsertRevocationParams struct {
-	TenantID contracts.TenantID
-	Scope    string
-	AgentID  *contracts.AgentID
-	TokenID  *string
-	Reason   string
-	Version  int64
+	TenantID  contracts.TenantID
+	Scope     string
+	AgentID   *contracts.AgentID
+	TokenID   *string
+	Reason    string
+	Version   int64
+	CreatedBy *contracts.UserID
 }
 
 func (q *Queries) InsertRevocation(ctx context.Context, arg InsertRevocationParams) error {
@@ -206,6 +211,7 @@ func (q *Queries) InsertRevocation(ctx context.Context, arg InsertRevocationPara
 		arg.TokenID,
 		arg.Reason,
 		arg.Version,
+		arg.CreatedBy,
 	)
 	return err
 }
@@ -312,12 +318,13 @@ func (q *Queries) IsRevoked(ctx context.Context, arg IsRevokedParams) (bool, err
 }
 
 const liftRevocation = `-- name: LiftRevocation :exec
-UPDATE revocations SET lifted_at = now(), version = $1
-WHERE tenant_id = $2 AND scope = $3 AND agent_id IS NOT DISTINCT FROM $4 AND lifted_at IS NULL
+UPDATE revocations SET lifted_at = now(), version = $1, lifted_by = $2
+WHERE tenant_id = $3 AND scope = $4 AND agent_id IS NOT DISTINCT FROM $5 AND lifted_at IS NULL
 `
 
 type LiftRevocationParams struct {
 	Version  int64
+	LiftedBy *contracts.UserID
 	TenantID contracts.TenantID
 	Scope    string
 	AgentID  *contracts.AgentID
@@ -326,6 +333,7 @@ type LiftRevocationParams struct {
 func (q *Queries) LiftRevocation(ctx context.Context, arg LiftRevocationParams) error {
 	_, err := q.db.Exec(ctx, liftRevocation,
 		arg.Version,
+		arg.LiftedBy,
 		arg.TenantID,
 		arg.Scope,
 		arg.AgentID,

@@ -198,7 +198,7 @@ func TestStoreKillSwitch(t *testing.T) {
 	a := newApprovalTenant(t)
 	set := func(target engine.Target, on bool) {
 		t.Helper()
-		if err := a.s.SetKillSwitch(a.ctx, engine.KillSwitch{Target: target, On: on}, "test"); err != nil {
+		if err := a.s.SetKillSwitch(a.ctx, engine.KillSwitch{Target: target, On: on}, contracts.UserID{}, "test"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -230,10 +230,10 @@ func TestStoreKillSwitch(t *testing.T) {
 	active("agent", "agent", "token", "token")
 	set(engine.TargetAgent(other), false)
 	active("agent", "token", "token")
-	if err := a.s.SetKillSwitch(a.ctx, engine.KillSwitch{Target: token}, ""); !errors.Is(err, ErrPermanent) {
+	if err := a.s.SetKillSwitch(a.ctx, engine.KillSwitch{Target: token}, contracts.UserID{}, ""); !errors.Is(err, ErrPermanent) {
 		t.Errorf("restoring a token = %v, want ErrPermanent", err)
 	}
-	if err := a.s.SetKillSwitch(a.ctx, engine.KillSwitch{On: true}, ""); err == nil {
+	if err := a.s.SetKillSwitch(a.ctx, engine.KillSwitch{On: true}, contracts.UserID{}, ""); err == nil {
 		t.Error("a kill-switch without a target was accepted")
 	}
 	var events []string
@@ -261,7 +261,7 @@ func TestKillSwitchOrder(t *testing.T) {
 		var wg sync.WaitGroup
 		for i := range 10 {
 			wg.Go(func() {
-				if err := a.s.SetKillSwitch(a.ctx, engine.KillSwitch{Target: engine.TargetTenant(), On: i%2 == 0}, ""); err != nil {
+				if err := a.s.SetKillSwitch(a.ctx, engine.KillSwitch{Target: engine.TargetTenant(), On: i%2 == 0}, contracts.UserID{}, ""); err != nil {
 					t.Error(err)
 				}
 			})

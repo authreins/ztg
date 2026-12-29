@@ -60,3 +60,43 @@ sql:
             go_type: time.Time
           - column: login_attempts.ends_at
             go_type: time.Time
+          - column: policy_versions.created_by
+            go_type: { import: github.com/authreins/ztg/pkg/contracts, type: UserID, pointer: true }
+          - column: revocations.created_by
+            go_type: { import: github.com/authreins/ztg/pkg/contracts, type: UserID, pointer: true }
+          - column: revocations.lifted_by
+            go_type: { import: github.com/authreins/ztg/pkg/contracts, type: UserID, pointer: true }
+          - column: agent_tokens.created_by
+            go_type: { import: github.com/authreins/ztg/pkg/contracts, type: UserID, pointer: true }
+          - column: policy_versions.restores
+            go_type: { type: int64, pointer: true }
+          - column: agent_tokens.id
+            go_type: github.com/authreins/ztg/pkg/contracts.TokenID
+          - column: agent_tokens.agent_id
+            go_type: github.com/authreins/ztg/pkg/contracts.AgentID
+          - column: agent_pack_attachments.agent_id
+            go_type: github.com/authreins/ztg/pkg/contracts.AgentID
+          - column: agents.overrides_yaml
+            go_type: { type: string, pointer: true }
+          - column: tenant_policy_state.guardrails_yaml
+            go_type: { type: string, pointer: true }
+          - column: policy_packs.template
+            go_type: { type: string, pointer: true }
+          - column: policy_packs.template_sha256
+            go_type: { type: string, pointer: true }
+          - column: agent_tokens.human_sub
+            go_type: { type: string, pointer: true }
+          - column: agents.created_at
+            go_type: time.Time
+          - column: agents.updated_at
+            go_type: time.Time
+          - column: policy_packs.updated_at
+            go_type: time.Time
+          - column: policy_versions.created_at
+            go_type: time.Time
+          - column: agent_tokens.created_at
+            go_type: time.Time
+          - column: agent_tokens.expires_at
+            go_type: time.Time
+          - column: revocations.created_at
+            go_type: time.Time

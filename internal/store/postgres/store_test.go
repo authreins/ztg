@@ -135,7 +135,7 @@ func signedPolicy(id contracts.TenantID, version int64) (contracts.SignedBundle,
 }
 
 func publish(ctx context.Context, s *Store, id contracts.TenantID) (int64, error) {
-	return s.PublishPolicy(ctx, func(_ *sqlcgen.Queries, version int64) (contracts.SignedBundle, string, error) {
+	return s.PublishPolicy(ctx, Publication{}, func(_ *sqlcgen.Queries, version int64) (contracts.SignedBundle, string, error) {
 		b, err := signedPolicy(id, version)
 		return b, "kid-1", err
 	})
@@ -207,7 +207,7 @@ func TestPublishPolicyIsAllOrNothing(t *testing.T) {
 			return b, "k", err
 		},
 	} {
-		if v, err := s.PublishPolicy(ctx, func(_ *sqlcgen.Queries, v int64) (contracts.SignedBundle, string, error) { return build(v) }); err == nil || v != 0 {
+		if v, err := s.PublishPolicy(ctx, Publication{}, func(_ *sqlcgen.Queries, v int64) (contracts.SignedBundle, string, error) { return build(v) }); err == nil || v != 0 {
 			t.Errorf("%s: published version %d, %v", name, v, err)
 		}
 	}
@@ -366,7 +366,7 @@ func TestRelayGetsPastBadEvents(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := s.SetKillSwitch(ctx, engine.KillSwitch{Target: engine.TargetTenant(), On: true}, ""); err != nil {
+	if err := s.SetKillSwitch(ctx, engine.KillSwitch{Target: engine.TargetTenant(), On: true}, contracts.UserID{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	tries, broken := 0, errors.New("broken event")

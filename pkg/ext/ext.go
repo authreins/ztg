@@ -20,6 +20,11 @@ const (
 	FeatureCompliancePDF Feature = "compliance_pdf"
 )
 
+// Features returns every feature.
+func Features() []Feature {
+	return []Feature{FeatureSSOSAML, FeatureSCIM, FeatureCustomRBAC, FeatureSIEMExport, FeatureMultiApprover, FeatureCompliancePDF}
+}
+
 // Entitlements reports which features a tenant may use.
 type Entitlements interface {
 	Enabled(ctx context.Context, tenant contracts.TenantID, f Feature) bool
@@ -72,6 +77,8 @@ type ControlHooks struct {
 	// SingleTenant turns off the shared-deployment safeguards. It is opt-in, so
 	// hooks that forget to set it stay protected.
 	SingleTenant bool
+	// Edition is the name that the API shows, such as "oss".
+	Edition string
 	// Auth is nil for the built-in local login, which works only with SingleTenant.
 	Auth         AuthProvider
 	Entitlements Entitlements
@@ -93,7 +100,7 @@ type Hooks struct {
 // Defaults returns the open-source edition: one tenant and no optional features.
 func Defaults() Hooks {
 	return Hooks{
-		Control: ControlHooks{SingleTenant: true, Entitlements: NoopEntitlements{}, AuditSink: NoopAuditSink{}},
+		Control: ControlHooks{SingleTenant: true, Edition: "oss", Entitlements: NoopEntitlements{}, AuditSink: NoopAuditSink{}},
 		Runtime: RuntimeHooks{SingleTenant: true},
 	}
 }

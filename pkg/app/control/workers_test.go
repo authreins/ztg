@@ -21,6 +21,7 @@ import (
 	"github.com/authreins/ztg/internal/auth"
 	"github.com/authreins/ztg/internal/engine"
 	"github.com/authreins/ztg/internal/policy"
+	"github.com/authreins/ztg/internal/store/postgres"
 	"github.com/authreins/ztg/internal/store/postgres/sqlcgen"
 	"github.com/authreins/ztg/internal/tenant"
 	"github.com/authreins/ztg/pkg/contracts"
@@ -173,7 +174,7 @@ func (g *gateway) publish(lease time.Duration) {
 	if err != nil {
 		g.Fatal(err)
 	}
-	if _, err := g.app.store.PublishPolicy(g.ctx, func(_ *sqlcgen.Queries, version int64) (contracts.SignedBundle, string, error) {
+	if _, err := g.app.store.PublishPolicy(g.ctx, postgres.Publication{}, func(_ *sqlcgen.Queries, version int64) (contracts.SignedBundle, string, error) {
 		b, err := policy.Build(policy.Source{TenantID: g.id, Version: version, IssuedAt: time.Now(), Lease: lease, Agents: []policy.AgentSource{
 			{ID: g.agent, Slug: "a", CallerMode: contracts.CallerAutonomous, Packs: []*policy.Document{doc}},
 		}})
@@ -289,7 +290,7 @@ func TestApprovalFromEndToEnd(t *testing.T) {
 	// A kill-switch ends a call that waits, and the console learns that the ticket is over.
 	go call("bob")
 	id = ticket("PENDING")
-	if err := g.app.store.SetKillSwitch(g.ctx, engine.KillSwitch{Target: engine.TargetAgent(g.agent), On: true}, "test"); err != nil {
+	if err := g.app.store.SetKillSwitch(g.ctx, engine.KillSwitch{Target: engine.TargetAgent(g.agent), On: true}, contracts.UserID{}, "test"); err != nil {
 		t.Fatal(err)
 	}
 	if r := <-result; r.Deny == nil {
@@ -327,7 +328,7 @@ func TestKillSwitchReleasesAbandonedCall(t *testing.T) {
 	g.append(ev)
 	status := func() string { return g.query("SELECT status FROM hitl_tickets WHERE id = $1", req.Approval) }
 	g.eventually("the ticket is saved", func() bool { return status() == "PENDING" })
-	if err := g.app.store.SetKillSwitch(g.ctx, engine.KillSwitch{Target: engine.TargetTenant(), On: true}, ""); err != nil {
+	if err := g.app.store.SetKillSwitch(g.ctx, engine.KillSwitch{Target: engine.TargetTenant(), On: true}, contracts.UserID{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	g.eventually("the ticket is closed", func() bool { return status() == "EXPIRED" })
@@ -518,7 +519,7 @@ func TestRedisOutage(t *testing.T) {
 	if w := send(t, g.app, "GET", "setup", nil, nil); w.Code != 200 {
 		t.Errorf("setup = %d %s", w.Code, w.Body)
 	}
-	if err := g.app.store.SetKillSwitch(g.ctx, engine.KillSwitch{Target: engine.TargetTenant(), On: true}, ""); err != nil {
+	if err := g.app.store.SetKillSwitch(g.ctx, engine.KillSwitch{Target: engine.TargetTenant(), On: true}, contracts.UserID{}, ""); err != nil {
 		t.Fatal(err)
 	}
 	g.eventually("the outage is logged", func() bool {

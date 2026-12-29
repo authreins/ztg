@@ -13,8 +13,10 @@ import (
 	"github.com/authreins/ztg/internal/auth"
 	"github.com/authreins/ztg/internal/auth/login"
 	"github.com/authreins/ztg/internal/bus/redis"
+	"github.com/authreins/ztg/internal/httpjson"
 	"github.com/authreins/ztg/internal/store/postgres"
 	"github.com/authreins/ztg/internal/tenant"
+	"github.com/authreins/ztg/packs"
 	"github.com/authreins/ztg/pkg/contracts"
 	"github.com/authreins/ztg/pkg/ext"
 )
@@ -34,6 +36,7 @@ type App struct {
 	relay   *postgres.Relay
 	bus     *redis.Bus
 	sink    ext.AuditSink
+	library packs.Library
 	replica string
 	handler http.Handler
 }
@@ -81,15 +84,23 @@ func (a *App) open(ctx context.Context, hooks ext.ControlHooks) error {
 	if a.relay, err = postgres.OpenRelay(ctx, relayURL); err != nil {
 		return err
 	}
+	if a.library, err = packs.Load(); err != nil {
+		return err
+	}
 	a.handler, err = a.routes(ctx, hooks)
 	return err
 }
 
 func (a *App) routes(ctx context.Context, hooks ext.ControlHooks) (http.Handler, error) {
+	origin, err := httpjson.Origin(a.cfg.PublicURL)
+	if err != nil {
+		return nil, err
+	}
 	mux := http.NewServeMux()
 	if hooks.Auth != nil {
 		mux.Handle("GET /api/v1/auth/session", login.Require(hooks.Auth, a.store, a.log, http.HandlerFunc(login.ShowUser)))
-		return mux, nil
+		a.addAPI(mux, hooks.Auth, hooks)
+		return httpjson.Protect(origin, mux)
 	}
 	local, err := a.localLogin(ctx)
 	if err != nil {
@@ -100,7 +111,8 @@ func (a *App) routes(ctx context.Context, hooks ext.ControlHooks) (http.Handler,
 		return nil, err
 	}
 	mux.Handle("/api/v1/auth/", h)
-	return mux, nil
+	a.addAPI(mux, local, hooks)
+	return httpjson.Protect(origin, mux)
 }
 
 // localLogin also prints the setup code for as long as there is no user.

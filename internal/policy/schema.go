@@ -27,6 +27,9 @@ var (
 	currencyPattern = regexp.MustCompile(`^[A-Z]{3}$`)
 )
 
+// ValidSlug reports whether s can name an agent, a pack or a connector.
+func ValidSlug(s string) bool { return slugPattern.MatchString(s) }
+
 // Document is the YAML form of Org Guardrails, a Policy Pack or an agent's overrides.
 type Document struct {
 	Version int    `yaml:"version"`
@@ -152,6 +155,35 @@ func decodeStrict(data []byte, v any) error {
 	dec.KnownFields(true)
 	if err := dec.Decode(v); err != nil {
 		return fmt.Errorf("invalid YAML: %w", err)
+	}
+	return nil
+}
+
+// Check compiles the document's conditions. Build does this too, but only for documents that
+// an agent uses.
+func (d *Document) Check() error {
+	env, err := newEnv()
+	if err != nil {
+		return err
+	}
+	check := func(id, when string) error {
+		if when == "" {
+			return nil
+		}
+		if _, err := compileCondition(env, when); err != nil {
+			return fmt.Errorf("%s: %w", id, err)
+		}
+		return nil
+	}
+	for _, r := range d.Rules {
+		if err := check(r.ID, r.When); err != nil {
+			return err
+		}
+	}
+	for _, q := range d.Quotas {
+		if err := check(q.ID, q.When); err != nil {
+			return err
+		}
 	}
 	return nil
 }

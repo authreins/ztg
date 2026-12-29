@@ -18,8 +18,8 @@ VALUES (sqlc.arg(tenant_id), sqlc.arg(id), sqlc.arg(template)::text, sqlc.arg(so
 SELECT active_version FROM tenant_policy_state WHERE tenant_id = $1 FOR UPDATE;
 
 -- name: InsertPolicyVersion :exec
-INSERT INTO policy_versions (tenant_id, version, policy_sha256, payload, signature, kid)
-VALUES ($1, $2, $3, $4, $5, $6);
+INSERT INTO policy_versions (tenant_id, version, policy_sha256, payload, signature, kid, created_by, restores)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8);
 
 -- name: SetActiveVersion :exec
 UPDATE tenant_policy_state SET active_version = $2 WHERE tenant_id = $1;
@@ -113,11 +113,11 @@ SELECT EXISTS (SELECT 1 FROM revocations WHERE tenant_id = sqlc.arg(tenant_id) A
     AND agent_id IS NOT DISTINCT FROM sqlc.narg(agent_id) AND token_id IS NOT DISTINCT FROM sqlc.narg(token_id));
 
 -- name: InsertRevocation :exec
-INSERT INTO revocations (tenant_id, id, scope, agent_id, token_id, reason, version)
-VALUES (sqlc.arg(tenant_id), uuidv7(), sqlc.arg(scope), sqlc.narg(agent_id), sqlc.narg(token_id), sqlc.arg(reason), sqlc.arg(version));
+INSERT INTO revocations (tenant_id, id, scope, agent_id, token_id, reason, version, created_by)
+VALUES (sqlc.arg(tenant_id), uuidv7(), sqlc.arg(scope), sqlc.narg(agent_id), sqlc.narg(token_id), sqlc.arg(reason), sqlc.arg(version), sqlc.narg(created_by));
 
 -- name: LiftRevocation :exec
-UPDATE revocations SET lifted_at = now(), version = sqlc.arg(version)
+UPDATE revocations SET lifted_at = now(), version = sqlc.arg(version), lifted_by = sqlc.narg(lifted_by)
 WHERE tenant_id = sqlc.arg(tenant_id) AND scope = sqlc.arg(scope) AND agent_id IS NOT DISTINCT FROM sqlc.narg(agent_id) AND lifted_at IS NULL;
 
 -- The last change of every switch, oldest first. A token lives for at most 90 days, so older

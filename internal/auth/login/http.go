@@ -2,15 +2,14 @@ package login
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"math"
-	"mime"
 	"net/http"
 	"strconv"
 	"time"
 
+	"github.com/authreins/ztg/internal/httpjson"
 	"github.com/authreins/ztg/internal/tenant"
 	"github.com/authreins/ztg/pkg/ext"
 )
@@ -31,10 +30,14 @@ func (l *Local) Handler() (http.Handler, error) {
 			l.fail(w, r, err)
 			return
 		}
-		reply(w, http.StatusOK, map[string]bool{"required": needed})
+		httpjson.Reply(w, http.StatusOK, map[string]bool{"required": needed})
 	})
 	mux.HandleFunc("POST /api/v1/auth/setup", func(w http.ResponseWriter, r *http.Request) {
-		var in struct{ Code, Email, Password string }
+		var in struct {
+			Code     string `json:"code"`
+			Email    string `json:"email"`
+			Password string `json:"password"`
+		}
 		if !decode(w, r, &in) {
 			return
 		}
@@ -45,10 +48,13 @@ func (l *Local) Handler() (http.Handler, error) {
 		}
 		l.Log.InfoContext(r.Context(), "first_admin_created", "user_id", u.ID)
 		l.setCookie(w, token, expires)
-		reply(w, http.StatusCreated, signIn{u, expires})
+		httpjson.Reply(w, http.StatusCreated, signIn{u, expires})
 	})
 	mux.HandleFunc("POST /api/v1/auth/login", func(w http.ResponseWriter, r *http.Request) {
-		var in struct{ Email, Password string }
+		var in struct {
+			Email    string `json:"email"`
+			Password string `json:"password"`
+		}
 		if !decode(w, r, &in) {
 			return
 		}
@@ -59,7 +65,7 @@ func (l *Local) Handler() (http.Handler, error) {
 		}
 		l.Log.InfoContext(r.Context(), "login_ok", "user_id", u.ID)
 		l.setCookie(w, token, expires)
-		reply(w, http.StatusOK, signIn{u, expires})
+		httpjson.Reply(w, http.StatusOK, signIn{u, expires})
 	})
 	mux.HandleFunc("POST /api/v1/auth/logout", func(w http.ResponseWriter, r *http.Request) {
 		if token := l.token(r); token != "" {
@@ -72,7 +78,10 @@ func (l *Local) Handler() (http.Handler, error) {
 		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.Handle("POST /api/v1/auth/password", Require(l, l.Store, l.Log, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var in struct{ Current, New string }
+		var in struct {
+			Current string `json:"current"`
+			New     string `json:"new"`
+		}
 		if !decode(w, r, &in) {
 			return
 		}
@@ -86,21 +95,13 @@ func (l *Local) Handler() (http.Handler, error) {
 	})))
 	mux.Handle("GET /api/v1/auth/session", Require(l, l.Store, l.Log, http.HandlerFunc(ShowUser)))
 
-	// The console may reach this API through its own server, which changes the Host header.
-	csrf := http.NewCrossOriginProtection()
-	if err := csrf.AddTrustedOrigin(l.origin); err != nil {
-		return nil, err
-	}
-	csrf.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		replyError(w, http.StatusForbidden, "CROSS_ORIGIN", "This request came from another site.")
-	}))
-	return noStore(csrf.Handler(mux)), nil
+	return httpjson.Protect(l.origin, mux)
 }
 
 // ShowUser answers with the signed-in user. It must run behind Require.
 func ShowUser(w http.ResponseWriter, r *http.Request) {
 	u, _ := UserFrom(r.Context())
-	reply(w, http.StatusOK, map[string]User{"user": u})
+	httpjson.Reply(w, http.StatusOK, map[string]User{"user": u})
 }
 
 type userKey struct{}
@@ -144,9 +145,7 @@ func (l *Local) fail(w http.ResponseWriter, r *http.Request, err error) {
 		l.Log.WarnContext(r.Context(), "login_locked")
 		seconds := max(1, int(math.Ceil(e.Until.Sub(l.Now()).Seconds())))
 		w.Header().Set("Retry-After", strconv.Itoa(seconds))
-		reply(w, http.StatusTooManyRequests, map[string]any{"error": map[string]any{
-			"code": "TOO_MANY_TRIES", "message": "Too many tries.", "retry_after_seconds": seconds,
-		}})
+		httpjson.Fail(w, &httpjson.Problem{Status: http.StatusTooManyRequests, Code: "TOO_MANY_TRIES", Message: "Too many tries.", RetryAfter: seconds})
 		return
 	}
 	for _, k := range []struct {
@@ -199,33 +198,13 @@ func (l *Local) setCookie(w http.ResponseWriter, token Token, expires time.Time)
 }
 
 func decode(w http.ResponseWriter, r *http.Request, into any) bool {
-	if t, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || t != "application/json" {
-		replyError(w, http.StatusUnsupportedMediaType, "NOT_JSON", "Send JSON.")
-		return false
+	err := httpjson.Decode(w, r, maxBodyBytes, into)
+	if p, ok := errors.AsType[*httpjson.Problem](err); ok {
+		httpjson.Fail(w, p)
 	}
-	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes))
-	d.DisallowUnknownFields()
-	if err := d.Decode(into); err != nil || d.More() {
-		// The error may quote the body, which holds a password.
-		replyError(w, http.StatusBadRequest, "BAD_REQUEST", "The request could not be read.")
-		return false
-	}
-	return true
-}
-
-func reply(w http.ResponseWriter, status int, body any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(body) // the client is gone if this fails
+	return err == nil
 }
 
 func replyError(w http.ResponseWriter, status int, code, message string) {
-	reply(w, status, map[string]any{"error": map[string]string{"code": code, "message": message}})
-}
-
-func noStore(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
-		next.ServeHTTP(w, r)
-	})
+	httpjson.Fail(w, &httpjson.Problem{Status: status, Code: code, Message: message})
 }
