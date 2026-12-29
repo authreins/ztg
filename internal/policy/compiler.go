@@ -3,6 +3,7 @@ package policy
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 // Source is everything that makes up one version of a tenant's policy.
 type Source struct {
 	TenantID   contracts.TenantID
+	TenantSlug string
 	Version    int64
 	IssuedAt   time.Time
 	Lease      time.Duration
@@ -36,6 +38,7 @@ type AgentSource struct {
 func Build(src Source) (contracts.PolicyBundle, error) {
 	b := contracts.PolicyBundle{
 		TenantID:       src.TenantID,
+		TenantSlug:     src.TenantSlug,
 		Version:        src.Version,
 		IssuedAt:       src.IssuedAt,
 		LeaseExpiresAt: src.IssuedAt.Add(src.Lease),
@@ -110,19 +113,32 @@ func merge(p *contracts.AgentPolicy, prefix string, d *Document, isPack bool, sc
 // concurrent use.
 type Compiled struct {
 	tenant         contracts.TenantID
+	tenantSlug     string
 	version        int64
 	policySHA256   string
 	leaseExpiresAt time.Time
 	agents         map[contracts.AgentID]*agentPolicy
+	agentIDs       map[string]contracts.AgentID
 	connectors     map[string]*Connector
 }
 
 // Connector is an upstream that is ready for calls. A nil one is unknown and approves nothing.
 type Connector struct {
 	contracts.Connector
+	// Tenant is whose secret it uses.
+	Tenant contracts.TenantID
 	// Profile is nil if the connector has none.
 	Profile  *Profile
 	approved map[string]string
+}
+
+// Operation returns what the connector's profile says about a tool. A tool of an unknown
+// connector (nil) is an untrusted write.
+func (c *Connector) Operation(tool string) Operation {
+	if c == nil {
+		return (*Profile)(nil).Operation(tool)
+	}
+	return c.Profile.Operation(tool)
 }
 
 // ApprovedSHA256 returns the hash that a tool's definition must have, or "" if the tool is
@@ -154,38 +170,40 @@ type quota struct {
 // Compile checks a bundle and compiles its conditions. Any invalid part fails the
 // whole bundle, so a broken deny rule is never skipped.
 func Compile(b contracts.PolicyBundle) (*Compiled, error) {
-	if b.TenantID.IsZero() || b.Version <= 0 || b.PolicySHA256 == "" || !b.LeaseExpiresAt.After(b.IssuedAt) {
-		return nil, errors.New("a bundle needs a tenant, a positive version, a policy hash and a lease")
+	if b.TenantID.IsZero() || !slugPattern.MatchString(b.TenantSlug) || b.Version <= 0 || b.PolicySHA256 == "" || !b.LeaseExpiresAt.After(b.IssuedAt) {
+		return nil, errors.New("a bundle needs a tenant and its slug, a positive version, a policy hash and a lease")
 	}
 	env, err := newEnv()
 	if err != nil {
 		return nil, err
 	}
-	c := &Compiled{tenant: b.TenantID, version: b.Version, policySHA256: b.PolicySHA256, leaseExpiresAt: b.LeaseExpiresAt, agents: map[contracts.AgentID]*agentPolicy{}}
-	slugs := map[string]bool{}
+	c := &Compiled{
+		tenant: b.TenantID, tenantSlug: b.TenantSlug, version: b.Version, policySHA256: b.PolicySHA256, leaseExpiresAt: b.LeaseExpiresAt,
+		agents: map[contracts.AgentID]*agentPolicy{}, agentIDs: map[string]contracts.AgentID{},
+	}
 	conditions := map[string]*condition{} // guardrails repeat in every agent
 	for _, a := range b.Agents {
 		if a.AgentID.IsZero() || c.agents[a.AgentID] != nil {
 			return nil, fmt.Errorf("agent %q: missing or duplicate ID", a.Slug)
 		}
-		if !slugPattern.MatchString(a.Slug) || slugs[a.Slug] {
+		if !slugPattern.MatchString(a.Slug) || !c.agentIDs[a.Slug].IsZero() {
 			return nil, fmt.Errorf("agent %s: invalid or duplicate slug %q", a.AgentID, a.Slug)
 		}
 		if a.CallerMode == 0 {
 			return nil, fmt.Errorf("agent %q: caller mode is required", a.Slug)
 		}
-		slugs[a.Slug] = true
+		c.agentIDs[a.Slug] = a.AgentID
 		if c.agents[a.AgentID], err = compileAgent(env, a, conditions); err != nil {
 			return nil, fmt.Errorf("agent %q: %w", a.Slug, err)
 		}
 	}
-	if c.connectors, err = compileConnectors(b.Connectors); err != nil {
+	if c.connectors, err = compileConnectors(b.TenantID, b.Connectors); err != nil {
 		return nil, err
 	}
 	return c, nil
 }
 
-func compileConnectors(all []contracts.Connector) (map[string]*Connector, error) {
+func compileConnectors(tenant contracts.TenantID, all []contracts.Connector) (map[string]*Connector, error) {
 	compiled := map[string]*Connector{}
 	for _, in := range all {
 		if !slugPattern.MatchString(in.Slug) || compiled[in.Slug] != nil {
@@ -194,7 +212,7 @@ func compileConnectors(all []contracts.Connector) (map[string]*Connector, error)
 		if in.Kind == 0 || in.BaseURL == "" || in.Secret.Provider == 0 {
 			return nil, fmt.Errorf("connector %q: a kind, an address and a secret are required", in.Slug)
 		}
-		c := &Connector{Connector: in, approved: map[string]string{}}
+		c := &Connector{Connector: in, Tenant: tenant, approved: map[string]string{}}
 		if in.Profile != "" {
 			var err error
 			if c.Profile, err = ParseProfile([]byte(in.Profile)); err != nil {
@@ -261,6 +279,24 @@ func compileAgent(env *cel.Env, a contracts.AgentPolicy, conditions map[string]*
 }
 
 func (c *Compiled) Version() int64 { return c.version }
+
+// Agent finds the agent that a URL names. It returns the zero ID unless both the tenant and
+// the agent are this policy's.
+func (c *Compiled) Agent(tenantSlug, agentSlug string) contracts.AgentID {
+	if tenantSlug != c.tenantSlug {
+		return contracts.AgentID{}
+	}
+	return c.agentIDs[agentSlug]
+}
+
+// Connectors returns all connectors in the order of their slugs.
+func (c *Compiled) Connectors() []*Connector {
+	var all []*Connector
+	for _, slug := range slices.Sorted(maps.Keys(c.connectors)) {
+		all = append(all, c.connectors[slug])
+	}
+	return all
+}
 
 // Connector returns nil if the policy does not know the connector.
 func (c *Compiled) Connector(slug string) *Connector { return c.connectors[slug] }

@@ -211,6 +211,16 @@ func (a *App) serve(ctx context.Context, l net.Listener) error {
 	return srv.Shutdown(ctx)
 }
 
+// PublicKeys returns what a runtime needs to trust the ztg-control with this master key.
+func PublicKeys(masterKey string) (string, error) {
+	master, err := auth.ParseMasterKey(masterKey)
+	if err != nil {
+		return "", err
+	}
+	keys, err := auth.DeriveKeys(master)
+	return keys.Public().String(), err
+}
+
 // ResetPassword gives a user of the local login a new random password and returns it. It
 // ends their sessions and lets them sign in again after too many tries.
 func ResetPassword(ctx context.Context, cfg Config, email string) (string, error) {

@@ -26,7 +26,7 @@ var (
 // bundle signs a policy. Different slugs make different policies.
 func (f *fixture) bundle(version int64, lease time.Duration, slug string) contracts.SignedBundle {
 	f.Helper()
-	b, err := policy.Build(policy.Source{TenantID: f.tenant, Version: version, IssuedAt: f.clock, Lease: lease, Agents: []policy.AgentSource{
+	b, err := policy.Build(policy.Source{TenantID: f.tenant, TenantSlug: "acme", Version: version, IssuedAt: f.clock, Lease: lease, Agents: []policy.AgentSource{
 		{ID: f.agent, Slug: slug, CallerMode: contracts.CallerAutonomous},
 	}})
 	if err != nil {

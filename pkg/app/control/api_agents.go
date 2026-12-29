@@ -180,7 +180,7 @@ func (a *App) mintToken(r *request) (any, error) {
 	if err != nil {
 		return nil, invalid("%s", err)
 	}
-	d, err := auth.Verify(a.keys.JWT.Public(), token, r.tenant, agent.ID, now)
+	d, err := auth.Verify(a.keys.JWT.Public(), token, now, func(contracts.TenantID) (contracts.AgentID, error) { return agent.ID, nil })
 	if err != nil {
 		return nil, err
 	}

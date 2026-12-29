@@ -10,7 +10,9 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -20,8 +22,8 @@ import (
 
 const (
 	discoverTime = 20 * time.Second
-	// maxDiscovery is for all answers together.
-	maxDiscovery = 8 << 20
+	// maxAnswer is for everything that an upstream sends in one session.
+	maxAnswer = 8 << 20
 )
 
 // UpstreamError says why an upstream did not list its tools. It never quotes the upstream,
@@ -35,52 +37,63 @@ func (e *UpstreamError) Error() string { return e.Message }
 // shortcut: servers that want their key in another header are not supported, revisit when a
 // Connector Profile can say so.
 func ListTools(ctx context.Context, client *http.Client, address string, secret []byte) ([]policy.Definition, error) {
+	tools, _, err := discover(ctx, client, address, secret)
+	return tools, err
+}
+
+// discover also returns the protocol version that the server speaks.
+func discover(ctx context.Context, client *http.Client, address string, secret []byte) ([]policy.Definition, string, error) {
 	ctx, cancel := context.WithTimeout(ctx, discoverTime)
 	defer cancel()
-	// Go cannot wipe this string. Only the caller's copy can be cleared.
-	g := &guard{next: client.Transport, authorization: "Bearer " + string(secret), left: maxDiscovery}
-	limited := *client
-	limited.Transport, limited.Timeout = g, discoverTime // also for the goodbye, which has no context
-
-	tools, err := listTools(ctx, &limited, address)
+	g, limited := guarded(client, secret, discoverTime)
+	tools, version, err := listTools(ctx, limited, address)
 	if err != nil {
 		if e, ok := errors.AsType[*UpstreamError](err); ok {
-			return nil, e
+			return nil, "", e
 		}
-		return nil, &UpstreamError{g.explain(ctx)}
+		return nil, "", &UpstreamError{g.explain(ctx)}
 	}
 	for _, t := range tools {
 		if bytes.Contains(t.JSON, secret) {
-			return nil, &UpstreamError{"The server put the key into the definition of a tool."}
+			return nil, "", &UpstreamError{"The server put the key into the definition of a tool."}
 		}
 	}
-	return tools, nil
+	return tools, version, nil
 }
 
-func listTools(ctx context.Context, client *http.Client, address string) ([]policy.Definition, error) {
-	c := mcp.NewClient(&mcp.Implementation{Name: "ztg", Version: "1"}, &mcp.ClientOptions{Capabilities: &mcp.ClientCapabilities{}})
-	session, err := c.Connect(ctx, &mcp.StreamableClientTransport{
-		Endpoint: address, HTTPClient: client, MaxRetries: -1, DisableStandaloneSSE: true, MaxEventSize: maxDiscovery,
-	}, nil)
+// connect opens a session with an MCP server. A version that the server is known to speak
+// saves asking for it. Nothing is ever sent twice: an upstream that wants more input, or breaks
+// off, gets no second try.
+func connect(ctx context.Context, client *http.Client, address, version string) (*mcp.ClientSession, error) {
+	c := mcp.NewClient(&mcp.Implementation{Name: "ztg", Version: "1"}, &mcp.ClientOptions{
+		Capabilities: &mcp.ClientCapabilities{}, MultiRoundTrip: &mcp.MultiRoundTripOptions{Disabled: true},
+	})
+	return c.Connect(ctx, &mcp.StreamableClientTransport{
+		Endpoint: address, HTTPClient: client, MaxRetries: -1, DisableStandaloneSSE: true, MaxEventSize: maxAnswer,
+	}, &mcp.ClientSessionOptions{ProtocolVersion: version})
+}
+
+func listTools(ctx context.Context, client *http.Client, address string) ([]policy.Definition, string, error) {
+	session, err := connect(ctx, client, address, "")
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	defer func() { _ = session.Close() }()
 	var tools []policy.Definition
 	for t, err := range session.Tools(ctx, nil) {
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		if len(tools) == policy.MaxTools {
-			return nil, &UpstreamError{fmt.Sprintf("The server has more than %d tools.", policy.MaxTools)}
+			return nil, "", &UpstreamError{fmt.Sprintf("The server has more than %d tools.", policy.MaxTools)}
 		}
 		d, err := DefineTool(t)
 		if err != nil {
-			return nil, &UpstreamError{fmt.Sprintf("Tool number %d of the server cannot be used: %v.", len(tools)+1, err)}
+			return nil, "", &UpstreamError{fmt.Sprintf("Tool number %d of the server cannot be used: %v.", len(tools)+1, err)}
 		}
 		tools = append(tools, d)
 	}
-	return tools, nil
+	return tools, session.InitializeResult().ProtocolVersion, nil
 }
 
 // DefineTool hashes what an agent can see of a tool. The metadata is left out, because agents
@@ -99,28 +112,66 @@ func DefineTool(t *mcp.Tool) (policy.Definition, error) {
 type guard struct {
 	next          http.RoundTripper
 	authorization string
+	// calling is set once the session is open and a tool is called.
+	calling atomic.Bool
+	// header and value identify the call, if the upstream wants that in a header.
+	header, value string
+	// once is set if a request must not be repeated even with the same header.
+	once bool
+	// sent is set as soon as a call may have reached the upstream.
+	sent atomic.Bool
 
 	mu   sync.Mutex
 	left int64
 	// status and err are those of the last answer.
 	status int
 	err    error
+	// callStatus is that of the last answer to a call, or 0. The SDK may say goodbye at any
+	// time, which must not change it.
+	callStatus int
 }
 
 var errTooLarge = errors.New("the answers are too large")
 
 func (g *guard) RoundTrip(r *http.Request) (*http.Response, error) {
-	r = r.Clone(r.Context())
+	ctx := r.Context()
+	calling := g.calling.Load() && r.Method == http.MethodPost
+	if calling {
+		ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { g.sent.Store(true) }})
+	}
+	r = r.Clone(ctx)
 	r.Header.Set("Authorization", g.authorization)
+	if calling && g.header != "" {
+		r.Header.Set(g.header, g.value)
+		if g.once {
+			// Go repeats a request with an Idempotency-Key by itself if the connection breaks.
+			r.GetBody = nil
+		}
+	}
 	res, err := g.next.RoundTrip(r)
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.status, g.err = 0, err; err != nil {
+	if g.status, g.err = 0, err; err == nil {
+		g.status = res.StatusCode
+	}
+	if calling {
+		g.callStatus = g.status
+	}
+	if err != nil {
 		return nil, err
 	}
-	g.status = res.StatusCode
 	res.Body = &guardedBody{res.Body, g}
 	return res, nil
+}
+
+// guarded returns a client that adds the secret to each request, and what watches over it. The
+// time limit is also for the goodbye, which has no context.
+func guarded(client *http.Client, secret []byte, limit time.Duration) (*guard, *http.Client) {
+	// Go cannot wipe this string. Only the caller's copy can be cleared.
+	g := &guard{next: client.Transport, authorization: "Bearer " + string(secret), left: maxAnswer}
+	limited := *client
+	limited.Transport, limited.Timeout = g, limit
+	return g, &limited
 }
 
 type guardedBody struct {

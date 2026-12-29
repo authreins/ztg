@@ -141,6 +141,17 @@ func (q *Queries) GetPolicyVersion(ctx context.Context, arg GetPolicyVersionPara
 	return i, err
 }
 
+const getTenantSlug = `-- name: GetTenantSlug :one
+SELECT slug FROM tenants WHERE id = $1
+`
+
+func (q *Queries) GetTenantSlug(ctx context.Context, id contracts.TenantID) (string, error) {
+	row := q.db.QueryRow(ctx, getTenantSlug, id)
+	var slug string
+	err := row.Scan(&slug)
+	return slug, err
+}
+
 const hasAgentToken = `-- name: HasAgentToken :one
 SELECT EXISTS (SELECT 1 FROM agent_tokens WHERE tenant_id = $1 AND agent_id = $2 AND id = $3)
 `

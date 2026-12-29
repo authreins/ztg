@@ -37,7 +37,9 @@ type engineFixture struct {
 	*fixture
 	*engine.Engine
 	keys    auth.Keys
-	profile *policy.Profile
+	holder  *policy.Holder
+	pack    *policy.Document
+	profile string
 	calls   atomic.Int64
 }
 
@@ -58,29 +60,42 @@ func setupConnector(t *testing.T, connector, pack string) *engineFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if f.profile = library.Profiles[connector]; f.profile == nil {
+	if f.profile = string(library.ProfileSources[connector]); f.profile == "" {
 		t.Fatalf("no profile %q", connector)
 	}
-	doc, err := policy.ParsePack([]byte(pack))
-	if err != nil {
+	if f.pack, err = policy.ParsePack([]byte(pack)); err != nil {
 		t.Fatal(err)
 	}
-	b, err := policy.Build(policy.Source{TenantID: f.tenant, Version: 1, IssuedAt: f.clock, Lease: time.Hour, Agents: []policy.AgentSource{
-		{ID: f.agent, Slug: "a", CallerMode: contracts.CallerAutonomous, Packs: []*policy.Document{doc}},
+	f.holder = policy.NewHolder(f.tenant, policyPub)
+	f.publish(1, connector)
+	f.Engine = f.runtime(f.holder)
+	return f
+}
+
+// publish approves every tool of the fixture's profile.
+func (f *engineFixture) publish(version int64, connector string) {
+	f.Helper()
+	profile, err := policy.ParseProfile([]byte(f.profile))
+	if err != nil {
+		f.Fatal(err)
+	}
+	c := contracts.Connector{Slug: connector, Kind: profile.Kind, BaseURL: "https://c.example", Secret: contracts.SecretRef{Provider: contracts.SecretSandbox}, Profile: f.profile}
+	for _, op := range profile.Operations {
+		c.Tools = append(c.Tools, contracts.ApprovedTool{Name: op.Tool, SHA256: "sha"})
+	}
+	b, err := policy.Build(policy.Source{TenantID: f.tenant, TenantSlug: "acme", Version: version, IssuedAt: f.clock, Lease: time.Hour, Connectors: []contracts.Connector{c}, Agents: []policy.AgentSource{
+		{ID: f.agent, Slug: "a", CallerMode: contracts.CallerAutonomous, Packs: []*policy.Document{f.pack}},
 	}})
 	if err != nil {
-		t.Fatal(err)
+		f.Fatal(err)
 	}
 	s, err := policy.Sign(policyKey, b)
 	if err != nil {
-		t.Fatal(err)
+		f.Fatal(err)
 	}
-	holder := policy.NewHolder(f.tenant, policyPub)
-	if err := holder.Accept(s); err != nil {
-		t.Fatal(err)
+	if err := f.holder.Accept(s); err != nil {
+		f.Fatal(err)
 	}
-	f.Engine = f.runtime(holder)
-	return f
 }
 
 // runtime is one replica.
@@ -95,14 +110,15 @@ func (f *engineFixture) runtime(holder *policy.Holder) *engine.Engine {
 	return &engine.Engine{
 		Bus: f.q, Policy: func(contracts.TenantID) (*policy.Compiled, error) { return holder.Current(f.q.now()) },
 		Revocations: revocations, PermitKey: f.keys.HITL.Public(), Log: slog.New(slog.DiscardHandler), Now: f.q.now,
-		Hold: 100 * time.Millisecond, ApprovalTTL: hold, CallTimeout: time.Minute,
+		Hold: 100 * time.Millisecond, ApprovalTTL: hold, CallTimeout: time.Minute, MaxHeld: engine.DefaultMaxHeld,
 	}
 }
 
 func (f *engineFixture) refund(charge string, amount int64) engine.Call {
 	return engine.Call{
 		Agent:     auth.Delegation{ID: f.token, Tenant: f.tenant, Agent: f.agent, Trigger: contracts.TriggerInteractive},
-		Connector: "stripe-api", Tool: "create_refund", Profile: f.profile, Args: map[string]any{"charge": charge, "amount": amount},
+		Connector: "stripe-api", Tool: "create_refund", Args: map[string]any{"charge": charge, "amount": amount},
+		Definition: func(context.Context, *policy.Connector) (string, error) { return "sha", nil },
 	}
 }
 
@@ -210,9 +226,8 @@ func TestEngineInDoubt(t *testing.T) {
 		t.Errorf("keys = %q and %q", key, sameKey)
 	}
 	// A refused retry proves nothing about the first call. A vendor like Alpaca gets no retry.
-	unsafe := *f.profile
-	unsafe.Idempotency.RetrySafe = false
-	c.Profile = &unsafe
+	f.profile = strings.Replace(f.profile, ", retry_safe: true", "", 1)
+	f.publish(2, "stripe-api")
 	blocked, _ := f.do(c, engine.OutcomeDone)
 	f.want(blocked, contracts.StatusInDoubtConflict)
 	if blocked.Deny.AuditID != first.AuditID || f.calls.Load() != 2 {
@@ -282,7 +297,7 @@ func TestEngineKillSwitch(t *testing.T) {
 	r, _ := f.do(f.refund("ch_1", 100), engine.OutcomeDone)
 	f.want(r, contracts.StatusAgentRevoked)
 	// A runtime that starts now knows it, also for reads.
-	restarted := &engineFixture{fixture: f.fixture, Engine: f.runtime(nil), profile: f.profile}
+	restarted := &engineFixture{fixture: f.fixture, Engine: f.runtime(nil)}
 	read := f.refund("ch_1", 100)
 	read.Tool = "list_refunds"
 	r, _ = restarted.do(read, engine.OutcomeDone)

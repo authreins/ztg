@@ -139,9 +139,12 @@ func (b *fakeBus) AppendAudit(_ context.Context, e contracts.AuditEvent) error {
 type fixture struct {
 	*testing.T
 	*Engine
-	bus     *fakeBus
-	agent   auth.Delegation
-	profile *policy.Profile
+	bus   *fakeBus
+	agent auth.Delegation
+	// profile is the connector's in the next policy that is published.
+	profile string
+	// offered is what the upstream says about its tools.
+	offered func(tool string) (string, error)
 	keys    auth.Keys
 	holder  *policy.Holder
 	log     bytes.Buffer
@@ -150,12 +153,9 @@ type fixture struct {
 
 func setup(t *testing.T) *fixture {
 	t.Helper()
-	f := &fixture{T: t, bus: &fakeBus{}, clock: start}
+	f := &fixture{T: t, bus: &fakeBus{}, clock: start, profile: testProfile, offered: func(string) (string, error) { return "sha", nil }}
 	f.agent = auth.Delegation{ID: contracts.NewTokenID(), Tenant: contracts.NewTenantID(), Agent: contracts.NewAgentID(), Trigger: contracts.TriggerInteractive}
 	var err error
-	if f.profile, err = policy.ParseProfile([]byte(testProfile)); err != nil {
-		t.Fatal(err)
-	}
 	if f.keys, err = auth.DeriveKeys(bytes.Repeat([]byte{7}, 32)); err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +164,7 @@ func setup(t *testing.T) *fixture {
 	f.Engine = &Engine{
 		Bus: f.bus, Policy: func(contracts.TenantID) (*policy.Compiled, error) { return f.holder.Current(f.clock) },
 		Revocations: NewRevocations(), PermitKey: f.keys.HITL.Public(), Log: slog.New(slog.NewTextHandler(&f.log, nil)),
-		Now: func() time.Time { return f.clock }, Hold: 50 * time.Millisecond, ApprovalTTL: DefaultApprovalTTL, CallTimeout: time.Minute,
+		Now: func() time.Time { return f.clock }, Hold: 50 * time.Millisecond, ApprovalTTL: DefaultApprovalTTL, CallTimeout: time.Minute, MaxHeld: 1,
 	}
 	f.Revocations.Load(f.agent.Tenant, nil)
 	return f
@@ -176,7 +176,11 @@ func (f *fixture) publish(version int64, pack string, mode contracts.Mode, calle
 	if err != nil {
 		f.Fatal(err)
 	}
-	b, err := policy.Build(policy.Source{TenantID: f.agent.Tenant, Version: version, IssuedAt: start, Lease: time.Hour, Agents: []policy.AgentSource{
+	c := contracts.Connector{Slug: "c", Kind: contracts.ConnectorOpenAPI, BaseURL: "https://c.example", Secret: contracts.SecretRef{Provider: contracts.SecretSandbox}, Profile: f.profile}
+	for _, tool := range []string{"read", "limited", "askread", "money", "page", "write", "ask", "team", "unlisted"} {
+		c.Tools = append(c.Tools, contracts.ApprovedTool{Name: tool, SHA256: "sha"})
+	}
+	b, err := policy.Build(policy.Source{TenantID: f.agent.Tenant, TenantSlug: "acme", Version: version, IssuedAt: start, Lease: time.Hour, Connectors: []contracts.Connector{c}, Agents: []policy.AgentSource{
 		{ID: f.agent.Agent, Slug: "a", CallerMode: caller, Mode: mode, Packs: []*policy.Document{doc}},
 	}})
 	if err != nil {
@@ -192,7 +196,9 @@ func (f *fixture) publish(version int64, pack string, mode contracts.Mode, calle
 }
 
 func (f *fixture) call(tool string) Call {
-	return Call{Agent: f.agent, Connector: "c", Tool: tool, Args: map[string]any{"amount": int64(100)}, Profile: f.profile}
+	return Call{Agent: f.agent, Connector: "c", Tool: tool, Args: map[string]any{"amount": int64(100)}, Definition: func(context.Context, *policy.Connector) (string, error) {
+		return f.offered(tool)
+	}}
 }
 
 // do makes a call whose upstream answers with outcome.
@@ -570,14 +576,12 @@ func TestPolicyChangesDuringApproval(t *testing.T) {
 	f.agent.Human = &auth.Human{Sub: "ana"}
 	f.bus.reserve = held(contracts.ApprovalPending)
 	f.bus.await = func(context.Context) (contracts.Approval, []byte, error) {
+		f.profile = "" // so the answer is untrusted
 		f.publish(2, strings.Replace(testPack, "tools: [write, unlisted]", "tools: [write, unlisted, ask]", 1), contracts.ModeShadow, contracts.CallerSingleOwner)
 		f.bus.reserve = nil
 		return contracts.Approval{State: contracts.ApprovalApproved}, nil, nil
 	}
-	c := f.call("ask")
-	c.Profile = nil // so the answer is untrusted
-	f.want(f.Do(t.Context(), c, func(context.Context, Dispatch) Outcome { return OutcomeDone }), "",
-		"reserve", "audit", "await", "reserve", "send", "audit", "taint", "settle COMMITTED", "audit")
+	f.want(f.do("ask", OutcomeDone), "", "reserve", "audit", "await", "reserve", "send", "audit", "taint", "call", "settle COMMITTED", "audit")
 
 	// A quota that is full by then stops it too, and the first reservation is given back.
 	f = setup(t)
@@ -724,9 +728,9 @@ func TestReserveRequest(t *testing.T) {
 	if s := f.bus.sent; s.ID != got.ID || s.Token != f.agent.ID || s.Agent != f.agent.Agent || s.Timeout != f.CallTimeout+settleMargin {
 		t.Errorf("sent = %+v", s)
 	}
-	c := f.call("write")
-	c.Profile = nil
-	f.Do(t.Context(), c, func(context.Context, Dispatch) Outcome { return OutcomeDone })
+	f.profile = ""
+	f.publish(2, testPack, contracts.ModeEnforce, contracts.CallerSharedBot)
+	f.do("write", OutcomeDone)
 	if !got.Write || got.RetrySafe {
 		t.Errorf("write without a profile = %+v, want no retries", got)
 	}
@@ -866,5 +870,104 @@ func TestHashArgs(t *testing.T) {
 			t.Errorf("%s and %s have the same hash", raw, seen[h])
 		}
 		seen[h] = raw
+	}
+}
+
+// TestOnlyApprovedDefinitions covers the lockfile: what the upstream offers now must be what an
+// operator has approved.
+func TestOnlyApprovedDefinitions(t *testing.T) {
+	for name, tt := range map[string]struct {
+		offered string
+		err     error
+		status  contracts.DenyStatus
+		why     string
+	}{
+		"changed":        {"other", nil, contracts.StatusPolicyDenied, "changed since it was approved"},
+		"gone":           {"", nil, contracts.StatusPolicyDenied, "does not offer"},
+		"server is down": {"sha", ErrUpstreamUnavailable, contracts.StatusUpstreamUnavailable, "cannot be reached"},
+		"no key":         {"sha", ErrSecretUnavailable, contracts.StatusSecretUnavailable, "key cannot be fetched"},
+		"broken":         {"sha", errors.New("boom"), contracts.StatusInternalError, "could not be checked"},
+	} {
+		// It is about the server, so an agent in shadow mode is stopped as well.
+		for _, mode := range []contracts.Mode{contracts.ModeEnforce, contracts.ModeShadow} {
+			for _, tool := range []string{"read", "write"} {
+				f := setup(t)
+				f.publish(2, testPack, mode, contracts.CallerSharedBot)
+				f.offered = func(string) (string, error) { return tt.offered, tt.err }
+				r := f.do(tool, OutcomeDone)
+				f.want(r, tt.status, "audit")
+				if r.Deny == nil || !strings.Contains(r.Deny.Violations[0].Message, tt.why) {
+					t.Errorf("%s: %+v, want %q", name, r.Deny, tt.why)
+				}
+				if e := f.last(); e.Decision != contracts.EffectDeny || e.DenyStatus != tt.status || tt.err == nil && e.Mode != contracts.ModeEnforce {
+					t.Errorf("%s: audited %+v", name, e)
+				}
+			}
+		}
+	}
+
+	// A tool that nobody has approved is not even looked up, and neither is one that the rules deny.
+	f := setup(t)
+	f.offered = func(tool string) (string, error) { t.Errorf("%s was looked up", tool); return "sha", nil }
+	f.want(f.do("other", OutcomeDone), contracts.StatusPolicyDenied, "audit")
+	f.publish(2, strings.Replace(testPack, "[write, unlisted]", "[write, unlisted, new]", 1), contracts.ModeShadow, contracts.CallerSharedBot)
+	r := f.do("new", OutcomeDone)
+	f.want(r, contracts.StatusPolicyDenied, "audit")
+	if !strings.Contains(r.Deny.Violations[0].Message, "not approved") {
+		t.Errorf("new tool = %+v", r.Deny)
+	}
+	c := f.call("read")
+	c.Connector = "unknown"
+	f.want(f.Do(t.Context(), c, nil), contracts.StatusPolicyDenied, "audit")
+
+	// A tool can change while the call waits for a person.
+	f = setup(t)
+	f.bus.reserve = held(contracts.ApprovalPending)
+	f.bus.await = func(context.Context) (contracts.Approval, []byte, error) {
+		f.offered = func(string) (string, error) { return "other", nil }
+		return contracts.Approval{State: contracts.ApprovalApproved}, nil, nil
+	}
+	f.want(f.do("ask", OutcomeDone), contracts.StatusPolicyDenied, "reserve", "audit", "await", "cancel", "audit")
+}
+
+// TestDispatchHasTheCurrentConnector makes sure that a call never goes to an old address.
+func TestDispatchHasTheCurrentConnector(t *testing.T) {
+	f := setup(t)
+	f.bus.reserve = held(contracts.ApprovalPending)
+	f.bus.await = func(context.Context) (contracts.Approval, []byte, error) {
+		f.profile = ""
+		f.publish(2, testPack, contracts.ModeEnforce, contracts.CallerSharedBot)
+		f.bus.reserve = nil
+		return contracts.Approval{State: contracts.ApprovalApproved}, nil, nil
+	}
+	var got *policy.Connector
+	f.Do(t.Context(), f.call("ask"), func(_ context.Context, d Dispatch) Outcome { got = d.Connector; return OutcomeDone })
+	if got == nil || got.Slug != "c" || got.Profile != nil || got.Tenant != f.agent.Tenant {
+		t.Errorf("connector = %+v, want the one of version 2", got)
+	}
+}
+
+// TestHeldCallsAreLimited makes sure that waiting calls cannot fill a runtime.
+func TestHeldCallsAreLimited(t *testing.T) {
+	f := setup(t)
+	f.held = map[contracts.TenantID]int{contracts.NewTenantID(): 1} // another tenant's
+	f.bus.reserve = held(contracts.ApprovalPending)
+	c := f.call("ask")
+	waits := 0
+	c.OnWait = func() { waits++ }
+	var second Result
+	f.bus.await = func(ctx context.Context) (contracts.Approval, []byte, error) {
+		second = f.Do(t.Context(), c, nil) // MaxHeld is 1, so this one must not wait
+		<-ctx.Done()
+		return contracts.Approval{}, nil, ctx.Err()
+	}
+	first := f.Do(t.Context(), c, nil)
+	for name, r := range map[string]Result{"first": first, "second": second} {
+		if r.Deny == nil || r.Deny.Status != contracts.StatusPendingApproval || r.Deny.ApprovalID.IsZero() || r.Deny.RetryAfter == 0 {
+			t.Errorf("%s = %+v", name, r.Deny)
+		}
+	}
+	if waits != 1 || len(f.held) != 1 {
+		t.Errorf("%d calls waited, still held: %v", waits, f.held)
 	}
 }

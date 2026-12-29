@@ -100,6 +100,15 @@ func Define(name string, definition []byte) (Definition, error) {
 	return Definition{Name: name, SHA256: hex.EncodeToString(sum[:]), JSON: v}, nil
 }
 
+// CheckNames refuses a connector and tool that cannot exist, so that nobody fills the audit log
+// with them.
+func CheckNames(connector, tool string) error {
+	if !slugPattern.MatchString(connector) {
+		return errors.New("the connector's name is not valid")
+	}
+	return checkToolName(tool)
+}
+
 func checkToolName(name string) error {
 	if strings.TrimSpace(name) == "" || utf8.RuneCountInString(name) > MaxToolName || strings.ContainsFunc(name, unicode.IsControl) {
 		return errors.New("its name is blank, too long or has control characters")

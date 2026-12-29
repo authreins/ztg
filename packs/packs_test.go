@@ -28,7 +28,7 @@ var agentID = contracts.NewAgentID()
 func compile(t *testing.T, docs ...*policy.Document) *policy.Compiled {
 	t.Helper()
 	b, err := policy.Build(policy.Source{
-		TenantID: contracts.NewTenantID(), Version: 1, IssuedAt: time.Now(), Lease: time.Hour,
+		TenantID: contracts.NewTenantID(), TenantSlug: "acme", Version: 1, IssuedAt: time.Now(), Lease: time.Hour,
 		Agents: []policy.AgentSource{{ID: agentID, Slug: "a", CallerMode: contracts.CallerAutonomous, Packs: docs}},
 	})
 	if err != nil {

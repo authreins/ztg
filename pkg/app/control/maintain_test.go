@@ -18,7 +18,7 @@ import (
 
 func (g *gateway) buy(e *engine.Engine, what string, outcome engine.Outcome) engine.Result {
 	c := g.pay(what)
-	c.Tool = "buy"
+	c.Tool, c.Definition = "buy", unchanged("buy")
 	return e.Do(g.Context(), c, func(context.Context, engine.Dispatch) engine.Outcome { return outcome })
 }
 
@@ -238,7 +238,7 @@ func TestForeignPolicyIsNotRenewed(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := g.app.store.PublishPolicy(g.ctx, postgres.Publication{}, func(_ *sqlcgen.Queries, version int64) (contracts.SignedBundle, string, error) {
-		b, err := policy.Build(policy.Source{TenantID: g.id, Version: version, IssuedAt: time.Now(), Lease: time.Hour})
+		b, err := policy.Build(policy.Source{TenantID: g.id, TenantSlug: "acme", Version: version, IssuedAt: time.Now(), Lease: time.Hour})
 		if err != nil {
 			return contracts.SignedBundle{}, "", err
 		}

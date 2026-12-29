@@ -20,6 +20,8 @@ commands:
   reset-password <email>   give a console user a new random password, end their
                            sessions and lift a lock after too many tries
   verify-audit             check that nobody has changed the audit log
+  public-keys              print ZTG_RUNTIME_KEYS, which every ztg-runtime needs. It
+                           reads only ZTG_MASTER_KEY
 
 It reads the same ZTG_ variables as ztg-control`)
 
@@ -34,6 +36,14 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, getenv func(string) string, out io.Writer) error {
+	if slices.Equal(args, []string{"public-keys"}) {
+		keys, err := control.PublicKeys(getenv("ZTG_MASTER_KEY"))
+		if err != nil {
+			return fmt.Errorf("ZTG_MASTER_KEY: %w", err)
+		}
+		_, err = fmt.Fprintln(out, "ZTG_RUNTIME_KEYS="+keys)
+		return err
+	}
 	reset := len(args) == 2 && args[0] == "reset-password"
 	if !reset && !slices.Equal(args, []string{"verify-audit"}) {
 		return errUsage

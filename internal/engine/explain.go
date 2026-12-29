@@ -67,6 +67,8 @@ func explain(err error) *contracts.GracefulDenyPayload {
 		{ErrCoordUninitialized, contracts.StatusCoordUninitialized, "limits are being restored; try again later"},
 		{ErrCoordUnavailable, contracts.StatusCoordUnavailable, "limits cannot be checked right now; try again later"},
 		{ErrAuditUnavailable, contracts.StatusAuditUnavailable, "the call cannot be recorded right now; try again later"},
+		{ErrUpstreamUnavailable, contracts.StatusUpstreamUnavailable, "the connector's server cannot be reached; try again later"},
+		{ErrSecretUnavailable, contracts.StatusSecretUnavailable, "the connector's key cannot be fetched; an operator must check it"},
 		{context.Canceled, contracts.StatusCanceled, "the agent stopped waiting"},
 		{context.DeadlineExceeded, contracts.StatusCanceled, "the agent stopped waiting"},
 	} {

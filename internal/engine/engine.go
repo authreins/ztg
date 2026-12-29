@@ -25,6 +25,8 @@ const (
 	DefaultApprovalTTL = 30 * time.Minute
 	// DefaultCallTimeout is how long an upstream call may take.
 	DefaultCallTimeout = 60 * time.Second
+	// DefaultMaxHeld keeps one tenant from filling a runtime with waiting calls.
+	DefaultMaxHeld = 100
 
 	// sendWindow is how long a reservation without approval may take to be sent.
 	sendWindow = time.Minute
@@ -36,8 +38,14 @@ const (
 	taintMemory = 30 * time.Minute
 )
 
-// ErrAuditUnavailable means a write was stopped because it could not be audited.
-var ErrAuditUnavailable = errors.New("audit queue is unavailable")
+var (
+	// ErrAuditUnavailable means a write was stopped because it could not be audited.
+	ErrAuditUnavailable = errors.New("audit queue is unavailable")
+	// ErrUpstreamUnavailable means the upstream did not say what its tools are.
+	ErrUpstreamUnavailable = errors.New("upstream is unavailable")
+	// ErrSecretUnavailable means the connector's key could not be fetched.
+	ErrSecretUnavailable = errors.New("the connector's key is unavailable")
+)
 
 // Bus is what the engine needs from Redis. internal/bus/redis implements it.
 type Bus interface {
@@ -66,9 +74,15 @@ type Engine struct {
 
 	// Usually DefaultHold, DefaultApprovalTTL and DefaultCallTimeout.
 	Hold, ApprovalTTL, CallTimeout time.Duration
+	// MaxHeld is how many calls of one tenant may wait for a person at once. Any more get
+	// their PENDING_APPROVAL right away.
+	MaxHeld int
 
 	droppedAudits atomic.Int64
 	taints        sync.Map // taintID to time.Time, see markTaint
+
+	heldMu sync.Mutex
+	held   map[contracts.TenantID]int
 }
 
 // DroppedAudits counts the events that could not be queued. Those calls still ran, or were
@@ -82,12 +96,18 @@ type Call struct {
 	Tool      string
 	// Args must come from policy.ParseArgs. The call must go out with exactly these.
 	Args map[string]any
-	// Profile is the connector's, or nil.
-	Profile *policy.Profile
+	// Definition returns the hash of the tool's definition as the upstream offers it now, or
+	// "" if it does not offer the tool. Only the approved definition may be called. It returns
+	// ErrUpstreamUnavailable or ErrSecretUnavailable if it cannot tell.
+	Definition func(context.Context, *policy.Connector) (string, error)
+	// OnWait may be nil. It is called when the call starts to wait for a person.
+	OnWait func()
 }
 
 // Dispatch is what an allowed call needs on its way out.
 type Dispatch struct {
+	// Connector is the one that the policy was checked for, just now.
+	Connector *policy.Connector
 	// IdempotencyKey is empty if the call is not tracked.
 	IdempotencyKey string
 }
@@ -107,7 +127,7 @@ type Result struct {
 // If ctx ends, a waiting call stops waiting. A write that is on its way is not cut off,
 // because its outcome would be in doubt.
 func (e *Engine) Do(ctx context.Context, c Call, send func(context.Context, Dispatch) Outcome) Result {
-	r := &run{Engine: e, call: c, client: ctx, id: contracts.NewAuditID(), op: c.Profile.Operation(c.Tool)}
+	r := &run{Engine: e, call: c, client: ctx, id: contracts.NewAuditID(), op: (*policy.Connector)(nil).Operation(c.Tool)}
 	ctx = context.WithoutCancel(ctx) // accounting goes on when the agent hangs up
 	if err := r.admit(ctx); err != nil {
 		return Result{AuditID: r.id, Deny: r.stop(ctx, err)}
@@ -123,7 +143,10 @@ type run struct {
 	// id names the call. Its first event has the same ID.
 	id       contracts.AuditID
 	recorded bool
-	op       policy.Operation
+
+	// connector and op come from the policy, so they can change while the call waits.
+	connector *policy.Connector
+	op        policy.Operation
 
 	attrs    policy.Attributes
 	argsHash string
@@ -169,7 +192,6 @@ func (r *run) admit(ctx context.Context) error {
 	if r.argsHash, err = hashArgs(r.call.Args); err != nil {
 		return err
 	}
-	r.attrs = r.op.Attributes(r.call.Args)
 
 	hold, cancel := context.WithTimeout(r.client, r.Hold)
 	defer cancel()
@@ -216,6 +238,9 @@ func (r *run) evaluate(ctx context.Context) error {
 		r.human = a.Human.Sub
 	}
 	r.version = p.Version()
+	r.connector = p.Connector(r.call.Connector)
+	r.op = r.connector.Operation(r.call.Tool)
+	r.attrs = r.op.Attributes(r.call.Args)
 	r.decision = p.Evaluate(a.Agent, policy.Call{
 		Connector: r.call.Connector, Tool: r.call.Tool, Args: r.call.Args, Attributes: r.attrs,
 		Groups: groups, Trigger: a.Trigger, Tainted: r.tainted(ctx),
@@ -225,6 +250,29 @@ func (r *run) evaluate(ctx context.Context) error {
 			return denyError{r.decision}
 		}
 		r.shadowed = r.decision.Status
+	}
+	return r.checkDefinition()
+}
+
+// checkDefinition stops a tool that nobody has approved, or that has changed since. That is
+// about the upstream and not about the agent's rules, so shadow mode does not matter.
+func (r *run) checkDefinition() error {
+	refuse := func(msg string) error {
+		r.decision = policy.Decision{Mode: contracts.ModeEnforce, Status: contracts.StatusPolicyDenied, Violations: []contracts.Violation{{Message: msg}}}
+		return denyError{r.decision}
+	}
+	approved := r.connector.ApprovedSHA256(r.call.Tool)
+	if approved == "" {
+		return refuse("the tool is not approved for this connector")
+	}
+	offered, err := r.call.Definition(r.client, r.connector)
+	switch {
+	case err != nil:
+		return err
+	case offered == "":
+		return refuse("the connector does not offer this tool at the moment")
+	case offered != approved:
+		return refuse("the tool has changed since it was approved; an operator must approve it again")
 	}
 	return nil
 }
@@ -240,7 +288,7 @@ func (r *run) reserve(ctx context.Context) error {
 	req := ReserveRequest{
 		ID: contracts.NewReservationID(), AuditID: r.id, Tenant: a.Tenant, Agent: a.Agent, Token: a.ID,
 		Connector: r.call.Connector, Tool: r.call.Tool, ArgsSHA256: r.argsHash,
-		Write: r.write(), RetrySafe: r.call.Profile.RetrySafe(),
+		Write: r.write(), RetrySafe: r.connector.Profile.RetrySafe(),
 		Quotas: r.decision.Quotas, Amount: r.attrs.AmountCents, Hold: sendWindow,
 	}
 	if r.needsApproval() {
@@ -289,6 +337,13 @@ func (r *run) await(ctx, hold context.Context) error {
 	if !r.record(ctx, "", contracts.StateReserved, r.res.Approval) {
 		return ErrAuditUnavailable
 	}
+	if !r.holdSlot(1) {
+		return approvalError{*r.res.Approval}
+	}
+	defer r.holdSlot(-1)
+	if r.call.OnWait != nil {
+		r.call.OnWait()
+	}
 	id := r.res.Approval.ID
 	a, _, err := r.Bus.AwaitApproval(hold, r.call.Agent.Tenant, id)
 	if err != nil {
@@ -309,6 +364,24 @@ func (r *run) await(ctx, hold context.Context) error {
 	}
 	a.ID, a.State = id, contracts.ApprovalExpired
 	return approvalError{a}
+}
+
+// holdSlot takes (1) or gives back (-1) one of the tenant's places for waiting calls. It
+// reports false if there is none left.
+func (r *run) holdSlot(n int) bool {
+	r.heldMu.Lock()
+	defer r.heldMu.Unlock()
+	if r.held == nil {
+		r.held = map[contracts.TenantID]int{}
+	}
+	tenant := r.call.Agent.Tenant
+	if n > 0 && r.held[tenant] >= r.MaxHeld {
+		return false
+	}
+	if r.held[tenant] += n; r.held[tenant] == 0 {
+		delete(r.held, tenant)
+	}
+	return true
 }
 
 func (r *run) checkPermit(ctx context.Context) error {
@@ -374,7 +447,7 @@ func (r *run) send(ctx context.Context, send func(context.Context, Dispatch) Out
 	}
 	callCtx, cancel := context.WithTimeout(callCtx, r.CallTimeout)
 	defer cancel()
-	var d Dispatch
+	d := Dispatch{Connector: r.connector}
 	if r.res != nil {
 		d.IdempotencyKey = IdempotencyKey(r.res.ID)
 	}

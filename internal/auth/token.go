@@ -107,22 +107,30 @@ func Mint(key SigningKey, g Grant, now time.Time) (string, contracts.TokenID, er
 	return s, id, nil
 }
 
-// Verify checks a token for the tenant and agent that the request's URL names. A token
-// for any other agent is refused.
-func Verify(key PublicKey, token string, tenant contracts.TenantID, agent contracts.AgentID, now time.Time) (Delegation, error) {
-	d, err := verifyToken(key, token, tenant, agent, now)
+// Verify checks a token. Once its signature and claims are good, it asks agentInURL which of
+// the token's tenant's agents the request's URL names, and refuses a token for any other. An
+// agent that the URL does not name for this tenant must be the zero ID. An error from
+// agentInURL is returned as it is, because it says nothing about the token.
+func Verify(key PublicKey, token string, now time.Time, agentInURL func(contracts.TenantID) (contracts.AgentID, error)) (Delegation, error) {
+	d, err := verifyToken(key, token, now)
+	if err == nil {
+		agent, lookupErr := agentInURL(d.Tenant)
+		if lookupErr != nil {
+			return Delegation{}, lookupErr
+		}
+		if agent.IsZero() || agent != d.Agent {
+			err = errors.New("belongs to another agent or tenant")
+		}
+	}
 	if err != nil {
 		return Delegation{}, fmt.Errorf("%w: %w", ErrInvalidToken, err)
 	}
 	return d, nil
 }
 
-func verifyToken(key PublicKey, token string, tenant contracts.TenantID, agent contracts.AgentID, now time.Time) (Delegation, error) {
+func verifyToken(key PublicKey, token string, now time.Time) (Delegation, error) {
 	if len(token) > maxTokenBytes {
 		return Delegation{}, errors.New("too long")
-	}
-	if tenant.IsZero() || agent.IsZero() {
-		return Delegation{}, errors.New("no tenant or agent to check it against")
 	}
 	var c claims
 	parser := jwt.NewParser(
@@ -142,16 +150,12 @@ func verifyToken(key PublicKey, token string, tenant contracts.TenantID, agent c
 	switch {
 	case err != nil:
 		return Delegation{}, err
-	case c.Tenant != tenant:
-		return Delegation{}, errors.New("belongs to another tenant")
-	case c.Actor.Sub != agent:
-		return Delegation{}, errors.New("belongs to another agent")
 	case c.IssuedAt == nil || c.ExpiresAt.Sub(c.IssuedAt.Time) > MaxTTL:
 		return Delegation{}, errors.New("lives too long")
-	case c.Subject == "" || c.Trigger == 0 || c.Human != nil && c.Human.Sub == "":
+	case c.Tenant.IsZero() || c.Actor.Sub.IsZero() || c.Subject == "" || c.Trigger == 0 || c.Human != nil && c.Human.Sub == "":
 		return Delegation{}, errors.New("a claim is missing")
 	}
 	return Delegation{
-		ID: id, Tenant: tenant, Agent: agent, Subject: c.Subject, Human: c.Human, Trigger: c.Trigger, ExpiresAt: c.ExpiresAt.Time,
+		ID: id, Tenant: c.Tenant, Agent: c.Actor.Sub, Subject: c.Subject, Human: c.Human, Trigger: c.Trigger, ExpiresAt: c.ExpiresAt.Time,
 	}, nil
 }

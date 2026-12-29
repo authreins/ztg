@@ -9,6 +9,7 @@ import (
 
 	"github.com/authreins/ztg/internal/auth"
 	"github.com/authreins/ztg/internal/bus/redis"
+	"github.com/authreins/ztg/internal/proxy"
 )
 
 // Config is what ztg-control needs to start.
@@ -55,14 +56,10 @@ func ConfigFromEnv(getenv func(string) string) (Config, error) {
 	if _, err := redis.ParseURL(cfg.RedisURL); err != nil {
 		errs = append(errs, fmt.Errorf("ZTG_REDIS_URL: %w", err))
 	}
-	switch v := getenv("ALLOW_PRIVATE_UPSTREAMS"); v {
-	case "true":
-		cfg.AllowPrivateUpstreams = true
-	case "", "false":
-	default:
-		errs = append(errs, errors.New("ALLOW_PRIVATE_UPSTREAMS must be true or false"))
-	}
 	var err error
+	if cfg.AllowPrivateUpstreams, err = proxy.AllowPrivate(getenv("ALLOW_PRIVATE_UPSTREAMS")); err != nil {
+		errs = append(errs, err)
+	}
 	if cfg.MasterKey, err = auth.ParseMasterKey(getenv("ZTG_MASTER_KEY")); err != nil {
 		errs = append(errs, fmt.Errorf("ZTG_MASTER_KEY: %w", err))
 	}

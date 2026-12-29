@@ -175,7 +175,11 @@ func (g *gateway) publish(lease time.Duration) {
 		g.Fatal(err)
 	}
 	if _, err := g.app.store.PublishPolicy(g.ctx, postgres.Publication{}, func(_ *sqlcgen.Queries, version int64) (contracts.SignedBundle, string, error) {
-		b, err := policy.Build(policy.Source{TenantID: g.id, Version: version, IssuedAt: time.Now(), Lease: lease, Agents: []policy.AgentSource{
+		shop := contracts.Connector{
+			Slug: "shop", Kind: contracts.ConnectorOpenAPI, BaseURL: "https://shop.example", Secret: contracts.SecretRef{Provider: contracts.SecretSandbox},
+			Tools: []contracts.ApprovedTool{{Name: "buy", SHA256: "1"}, {Name: "pay", SHA256: "2"}},
+		}
+		b, err := policy.Build(policy.Source{TenantID: g.id, TenantSlug: defaultSlug, Version: version, IssuedAt: time.Now(), Lease: lease, Connectors: []contracts.Connector{shop}, Agents: []policy.AgentSource{
 			{ID: g.agent, Slug: "a", CallerMode: contracts.CallerAutonomous, Packs: []*policy.Document{doc}},
 		}})
 		if err != nil {
@@ -205,15 +209,20 @@ func (g *gateway) runtime() *engine.Engine {
 	return &engine.Engine{
 		Bus: g.app.bus, Policy: func(contracts.TenantID) (*policy.Compiled, error) { return holder.Current(time.Now()) },
 		Revocations: switches, PermitKey: keys.HITL.Public(), Log: slog.New(slog.DiscardHandler), Now: time.Now,
-		Hold: 20 * time.Second, ApprovalTTL: engine.DefaultApprovalTTL, CallTimeout: time.Minute,
+		Hold: 20 * time.Second, ApprovalTTL: engine.DefaultApprovalTTL, CallTimeout: time.Minute, MaxHeld: engine.DefaultMaxHeld,
 	}
 }
 
 func (g *gateway) pay(args string) engine.Call {
 	return engine.Call{
 		Agent:     auth.Delegation{ID: g.token, Tenant: g.id, Agent: g.agent, Trigger: contracts.TriggerInteractive},
-		Connector: "shop", Tool: "pay", Args: map[string]any{"to": args},
+		Connector: "shop", Tool: "pay", Args: map[string]any{"to": args}, Definition: unchanged("pay"),
 	}
+}
+
+// unchanged is an upstream that still offers what was approved.
+func unchanged(tool string) func(context.Context, *policy.Connector) (string, error) {
+	return func(_ context.Context, c *policy.Connector) (string, error) { return c.ApprovedSHA256(tool), nil }
 }
 
 func (g *gateway) event() contracts.AuditEvent {

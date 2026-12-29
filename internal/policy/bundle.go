@@ -104,6 +104,14 @@ func (h *Holder) Accept(s contracts.SignedBundle) error {
 	}
 }
 
+// Version returns the current policy's version, or 0 if there is none. It ignores the lease.
+func (h *Holder) Version() int64 {
+	if c := h.current.Load(); c != nil {
+		return c.version
+	}
+	return 0
+}
+
 // Current returns the policy while its lease lasts.
 func (h *Holder) Current(now time.Time) (*Compiled, error) {
 	c := h.current.Load()

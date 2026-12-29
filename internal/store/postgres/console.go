@@ -279,6 +279,10 @@ func (s *Store) Draft(ctx context.Context, builtin map[string][]byte) (src polic
 // ReadDraft is Draft for use inside PublishPolicy. It leaves out the version and the lease.
 func ReadDraft(ctx context.Context, id contracts.TenantID, q *sqlcgen.Queries, builtin map[string][]byte) (policy.Source, error) {
 	src := policy.Source{TenantID: id}
+	var err error
+	if src.TenantSlug, err = q.GetTenantSlug(ctx, id); err != nil {
+		return src, fmt.Errorf("read the tenant's slug: %w", err)
+	}
 	yaml, err := q.GetGuardrails(ctx, id)
 	if err != nil {
 		return src, fmt.Errorf("read guardrails: %w", err)

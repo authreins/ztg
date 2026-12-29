@@ -171,7 +171,7 @@ func TestListToolsFails(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"error":{"code":1,"message":"you sent %s"}}`, in.ID, canary)
 	}).URL, "does not answer like an MCP server")
-	refuse(answer(200, "Content-Type", "application/json", strings.Repeat(" ", maxDiscovery+1)), "too large")
+	refuse(answer(200, "Content-Type", "application/json", strings.Repeat(" ", maxAnswer+1)), "too large")
 	refuse("http://127.0.0.1:1", "cannot be reached")
 	refuse("http://does-not-exist.invalid", "no server with this name")
 	secure := httptest.NewUnstartedServer(http.NotFoundHandler())

@@ -67,3 +67,32 @@ func TestPrivateKeysDoNotPrint(t *testing.T) {
 		}
 	}
 }
+
+func TestPublicKeys(t *testing.T) {
+	text := testKeys.Public().String()
+	keys, err := ParsePublicKeys(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if keys.JWT.ID != testKeys.JWT.ID || keys.Policy.ID != testKeys.Policy.ID || keys.HITL.ID != testKeys.HITL.ID || keys.String() != text {
+		t.Errorf("keys = %v, want %s", keys, text)
+	}
+	token := mint(t, grant())
+	if _, err := Verify(keys.JWT, token, testNow, inURL); err != nil {
+		t.Errorf("a token with the parsed key: %v", err)
+	}
+	if _, err := Verify(keys.HITL, token, testNow, inURL); err == nil {
+		t.Error("the key for approvals verifies a token")
+	}
+	master := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("k", 32)))
+	parts := strings.Split(text, ",")
+	for name, s := range map[string]string{
+		"empty": "", "the master key": master, "the master key with a name": "jwt=" + master, "one missing": strings.Join(parts[:2], ","), "one twice": text + "," + parts[0],
+		"another name": strings.Replace(text, "hitl=", "audit=", 1), "one key for two": strings.Join([]string{parts[0], parts[1], "hitl=" + strings.TrimPrefix(parts[1], "policy=")}, ","),
+		"too short": strings.Replace(text, "jwt=", "jwt=AAAA,x=", 1), "a space": strings.Replace(text, ",", ", ", 1),
+	} {
+		if _, err := ParsePublicKeys(s); err == nil || strings.Contains(err.Error(), master) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}

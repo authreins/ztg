@@ -5,7 +5,9 @@ import "time"
 // PolicyBundle is one tenant's compiled policy, as sent to the runtime plane.
 type PolicyBundle struct {
 	TenantID TenantID `json:"tenant_id"`
-	Version  int64    `json:"version"`
+	// TenantSlug is the tenant's name in the URLs that agents call.
+	TenantSlug string `json:"tenant_slug"`
+	Version    int64  `json:"version"`
 	// PolicySHA256 identifies the policy itself, without the lease times. Renewing a
 	// lease copies it unchanged.
 	PolicySHA256   string        `json:"policy_sha256"`

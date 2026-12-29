@@ -24,6 +24,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/authreins/ztg/internal/auth/login"
+	"github.com/authreins/ztg/internal/proxy"
 	"github.com/authreins/ztg/internal/store/postgres"
 	"github.com/authreins/ztg/pkg/contracts"
 	"github.com/authreins/ztg/pkg/ext"
@@ -328,6 +329,9 @@ func TestConfigFromEnv(t *testing.T) {
 		if cfg, err := ConfigFromEnv(env("ALLOW_PRIVATE_UPSTREAMS", value)); err != nil || cfg.AllowPrivateUpstreams != want {
 			t.Errorf("ALLOW_PRIVATE_UPSTREAMS=%q = %t, %v", value, cfg.AllowPrivateUpstreams, err)
 		}
+	}
+	if yes, err := proxy.AllowPrivate("yes"); yes || err == nil {
+		t.Errorf("ALLOW_PRIVATE_UPSTREAMS=yes = %t, %v", yes, err)
 	}
 	if cfg.ListenAddr != ":8080" || cfg.PublicURL != "http://localhost:3000" {
 		t.Errorf("defaults = %q, %q", cfg.ListenAddr, cfg.PublicURL)

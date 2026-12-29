@@ -25,14 +25,26 @@ const (
 	StatusCoordUnavailable   DenyStatus = "COORD_UNAVAILABLE"
 	StatusCoordUninitialized DenyStatus = "COORD_UNINITIALIZED"
 	StatusAuditUnavailable   DenyStatus = "AUDIT_UNAVAILABLE"
-	StatusCanceled           DenyStatus = "CANCELED"
-	StatusInternalError      DenyStatus = "INTERNAL_ERROR"
+
+	// StatusUpstreamUnavailable and StatusSecretUnavailable mean that nothing has happened
+	// upstream: the call never got there, or it was a read without a usable answer.
+	StatusUpstreamUnavailable DenyStatus = "UPSTREAM_UNAVAILABLE"
+	StatusSecretUnavailable   DenyStatus = "SECRET_UNAVAILABLE"
+	// StatusOutcomeUnknown means the call was sent, but nobody knows whether it happened.
+	StatusOutcomeUnknown DenyStatus = "OUTCOME_UNKNOWN"
+	// StatusInvalidArguments and StatusTooManyCalls stop a call before the policy sees it, so
+	// they come without an audit ID.
+	StatusInvalidArguments DenyStatus = "INVALID_ARGUMENTS"
+	StatusTooManyCalls     DenyStatus = "TOO_MANY_CALLS"
+
+	StatusCanceled      DenyStatus = "CANCELED"
+	StatusInternalError DenyStatus = "INTERNAL_ERROR"
 )
 
 // GracefulDenyPayload is the structured body of a denied tool call.
 type GracefulDenyPayload struct {
 	Status                    DenyStatus  `json:"status"`
-	AuditID                   AuditID     `json:"audit_id"`
+	AuditID                   AuditID     `json:"audit_id,omitzero"`
 	RetryableWithModification bool        `json:"retryable_with_modification"`
 	Violations                []Violation `json:"violations"`
 

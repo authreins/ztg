@@ -44,7 +44,15 @@ func mint(t *testing.T, g Grant) string {
 }
 
 func verify(token string, at time.Time) (Delegation, error) {
-	return Verify(testKeys.JWT.Public(), token, testTenant, testAgent, at)
+	return Verify(testKeys.JWT.Public(), token, at, inURL)
+}
+
+// inURL is a URL that names testAgent.
+func inURL(tenant contracts.TenantID) (contracts.AgentID, error) {
+	if tenant != testTenant {
+		return contracts.AgentID{}, nil
+	}
+	return testAgent, nil
 }
 
 func TestMintAndVerify(t *testing.T) {
@@ -212,10 +220,35 @@ func TestVerifyRefuses(t *testing.T) {
 			t.Errorf("%s: %v, want the signing method refused", name, err)
 		}
 	}
-	if _, err := Verify(PublicKey{}, forge(t, jwt.SigningMethodEdDSA, good.private, "", nil), testTenant, testAgent, testNow); !errors.Is(err, ErrInvalidToken) {
+	if _, err := Verify(PublicKey{}, forge(t, jwt.SigningMethodEdDSA, good.private, "", nil), testNow, inURL); !errors.Is(err, ErrInvalidToken) {
 		t.Errorf("empty key: %v, want ErrInvalidToken", err)
 	}
-	if _, err := Verify(good.Public(), set("act", nil), testTenant, contracts.AgentID{}, testNow); !errors.Is(err, ErrInvalidToken) {
-		t.Errorf("empty agent on both sides: %v, want ErrInvalidToken", err)
+	// The URL may name nobody, or it may not be known right now whom it names.
+	nobody := func(contracts.TenantID) (contracts.AgentID, error) { return contracts.AgentID{}, nil }
+	for name, token := range map[string]string{"a good token": forge(t, jwt.SigningMethodEdDSA, good.private, good.ID, nil), "a token for nobody": set("act", nil)} {
+		if _, err := Verify(good.Public(), token, testNow, nobody); !errors.Is(err, ErrInvalidToken) {
+			t.Errorf("a URL for nobody with %s: %v, want ErrInvalidToken", name, err)
+		}
+	}
+	// The lookup is not the only thing that stops a token without a tenant or an agent.
+	for _, claim := range []string{"tid", "act"} {
+		if _, err := Verify(good.Public(), del(claim), testNow, func(contracts.TenantID) (contracts.AgentID, error) {
+			t.Errorf("a token without %s led to a lookup", claim)
+			return testAgent, nil
+		}); !errors.Is(err, ErrInvalidToken) {
+			t.Errorf("without %s: %v", claim, err)
+		}
+	}
+	down := errors.New("down")
+	unknown := func(contracts.TenantID) (contracts.AgentID, error) { return testAgent, down }
+	if d, err := Verify(good.Public(), forge(t, jwt.SigningMethodEdDSA, good.private, good.ID, nil), testNow, unknown); !errors.Is(err, down) || errors.Is(err, ErrInvalidToken) || !d.Agent.IsZero() {
+		t.Errorf("a failed lookup = %+v, %v", d, err)
+	}
+	// Nobody may make the gateway look up a tenant without a valid token.
+	if _, err := Verify(good.Public(), set("exp", testNow.Unix()-1), testNow, func(contracts.TenantID) (contracts.AgentID, error) {
+		t.Error("an expired token led to a lookup")
+		return testAgent, nil
+	}); !errors.Is(err, ErrInvalidToken) {
+		t.Errorf("expired: %v", err)
 	}
 }

@@ -129,7 +129,7 @@ func TestCopyTemplate(t *testing.T) {
 
 // signedPolicy builds a real bundle for one version.
 func signedPolicy(id contracts.TenantID, version int64) (contracts.SignedBundle, error) {
-	b, err := policy.Build(policy.Source{TenantID: id, Version: version, IssuedAt: now, Lease: time.Hour})
+	b, err := policy.Build(policy.Source{TenantID: id, TenantSlug: "acme", Version: version, IssuedAt: now, Lease: time.Hour})
 	if err != nil {
 		return contracts.SignedBundle{}, err
 	}

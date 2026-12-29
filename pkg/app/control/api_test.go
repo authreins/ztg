@@ -234,6 +234,8 @@ func TestFromAgentToCall(t *testing.T) {
 	c := newConsole(newGateway(t, newConfig(t), ext.Defaults().Control))
 	c.want("the first policy", field(c.ok("GET", "policy", nil), "active"), nil)
 
+	c.ok("PUT", "profiles/shop", body{"source_yaml": shopProfile})
+	c.connect("shop", "shop")
 	c.ok("POST", "packs", body{"source_yaml": payPack})
 	made := c.ok("POST", "agents", body{"slug": "bot", "name": " My bot ", "caller_mode": "shared_bot", "packs": []string{"p"}, "max_token_ttl_seconds": 3600})
 	if made["name"] != "My bot" || made["mode"] != "ENFORCE" || field(made, "packs", 0) != "p" {
@@ -249,6 +251,13 @@ func TestFromAgentToCall(t *testing.T) {
 	c.want("draft", field(page, "agents", 1, "draft", "needs_approval"), []string{"pay on shop"})
 	c.want("version", c.publishDraft(), 1)
 	c.eventually("the policy is delivered", func() bool { return c.ok("GET", "policy", nil)["delivered"] == true })
+	signed, err := c.app.bus.LatestBundle(t.Context(), c.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `"tenant_slug":"` + defaultSlug + `"`; !strings.Contains(string(signed.Payload), want) {
+		t.Errorf("the bundle does not have %s: %s", want, signed.Payload)
+	}
 	page = c.ok("GET", "policy", nil)
 	c.want("changed after publishing", page["changed"], false)
 	c.want("published by", field(page, "active", "published_by"), "admin@example.com")
@@ -263,11 +272,11 @@ func TestFromAgentToCall(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d, err := auth.Verify(keys.JWT.Public(), minted["token"].(string), c.id, agent, time.Now())
+	d, err := auth.Verify(keys.JWT.Public(), minted["token"].(string), time.Now(), func(contracts.TenantID) (contracts.AgentID, error) { return agent, nil })
 	if err != nil {
 		t.Fatal(err)
 	}
-	if left := time.Until(d.ExpiresAt); d.Subject != c.users["admin"].User.String() || d.Human == nil || d.Human.Sub != "ann" || left > time.Hour || left < 50*time.Minute || d.ID.String() != minted["id"] {
+	if left := time.Until(d.ExpiresAt); d.Tenant != c.id || d.Subject != c.users["admin"].User.String() || d.Human == nil || d.Human.Sub != "ann" || left > time.Hour || left < 50*time.Minute || d.ID.String() != minted["id"] {
 		t.Errorf("token = %+v", d)
 	}
 	if n := c.query("SELECT count(*)::text FROM agent_tokens t WHERE strpos(t::text, $1) > 0", minted["token"]); n != "0" {
@@ -282,7 +291,7 @@ func TestFromAgentToCall(t *testing.T) {
 
 	e := c.runtime()
 	buy := func(what string) engine.Result {
-		return e.Do(t.Context(), engine.Call{Agent: d, Connector: "shop", Tool: "buy", Args: map[string]any{"what": what}}, func(context.Context, engine.Dispatch) engine.Outcome { return engine.OutcomeDone })
+		return e.Do(t.Context(), engine.Call{Agent: d, Connector: "shop", Tool: "buy", Args: map[string]any{"what": what}, Definition: unchanged("buy")}, func(context.Context, engine.Dispatch) engine.Outcome { return engine.OutcomeDone })
 	}
 	c.eventually("the tenant is ready", func() bool { return buy("tea").Deny == nil })
 

@@ -38,7 +38,7 @@ func (s setup) source(t *testing.T) Source {
 	if s.overrides != "" {
 		agent.Overrides = must(ParseOverrides([]byte("version: 1\n" + s.overrides)))
 	}
-	src := Source{TenantID: testTenant, Version: 1, IssuedAt: testNow, Lease: time.Hour, Agents: []AgentSource{agent}}
+	src := Source{TenantID: testTenant, TenantSlug: "acme", Version: 1, IssuedAt: testNow, Lease: time.Hour, Agents: []AgentSource{agent}}
 	if s.guardrails != "" {
 		src.Guardrails = must(ParseGuardrails([]byte("version: 1\n" + s.guardrails)))
 	}
@@ -318,6 +318,7 @@ func TestBuildRejects(t *testing.T) {
 	ok := setup{packs: []string{pack("p", "stripe", refundRules)}}
 	for name, breakIt := range map[string]func(*Source){
 		"no tenant":       func(s *Source) { s.TenantID = contracts.TenantID{} },
+		"no tenant slug":  func(s *Source) { s.TenantSlug = "" },
 		"no version":      func(s *Source) { s.Version = 0 },
 		"no lease":        func(s *Source) { s.Lease = 0 },
 		"no agent ID":     func(s *Source) { s.Agents[0].ID = contracts.AgentID{} },
@@ -348,6 +349,18 @@ func TestParseArgs(t *testing.T) {
 	for _, bad := range []string{`{"a":1,"a":2}`, `{"o":{"a":1,"\u0061":2}}`, `[1]`, `null`, `{} {}`, `{"a":`, `{"n":9223372036854775808}`, `{"n":1e999}`} {
 		if got, err := ParseArgs([]byte(bad)); err == nil {
 			t.Errorf("ParseArgs(%s) = %v, want an error", bad, got)
+		}
+	}
+}
+
+func TestAgentInURL(t *testing.T) {
+	c := setup{}.compile(t)
+	if got := c.Agent("acme", "bot"); got != testAgent {
+		t.Errorf("Agent = %s, want %s", got, testAgent)
+	}
+	for _, url := range [][2]string{{"other", "bot"}, {"", "bot"}, {"acme", ""}, {"acme", "none"}, {"ACME", "bot"}} {
+		if got := c.Agent(url[0], url[1]); !got.IsZero() {
+			t.Errorf("Agent(%q) = %s, want nobody", url, got)
 		}
 	}
 }

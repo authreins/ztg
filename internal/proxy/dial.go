@@ -34,6 +34,17 @@ func CheckURL(address string, allowPrivate bool) error {
 	return nil
 }
 
+// AllowPrivate reads ALLOW_PRIVATE_UPSTREAMS.
+func AllowPrivate(value string) (bool, error) {
+	switch value {
+	case "true":
+		return true, nil
+	case "", "false":
+		return false, nil
+	}
+	return false, errors.New("ALLOW_PRIVATE_UPSTREAMS must be true or false")
+}
+
 // NewClient returns a client for upstreams. Unless allowPrivate is set, it connects only to
 // public addresses. It checks each address when it dials, so a name that changes its address
 // cannot get around this. It follows no redirects, which would take the key elsewhere.

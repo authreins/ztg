@@ -46,6 +46,9 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND name = sqlc.arg(name);
 -- name: DeletePack :execrows
 DELETE FROM policy_packs WHERE tenant_id = $1 AND name = $2;
 
+-- name: GetTenantSlug :one
+SELECT slug FROM tenants WHERE id = $1;
+
 -- name: GetGuardrails :one
 SELECT guardrails_yaml FROM tenant_policy_state WHERE tenant_id = $1;
 
