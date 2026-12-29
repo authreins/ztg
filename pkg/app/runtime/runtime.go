@@ -25,6 +25,7 @@ const shutdownTime = engine.DefaultCallTimeout + 10*time.Second
 type App struct {
 	cfg     Config
 	log     *slog.Logger
+	logs    *logs
 	bus     *redis.Bus
 	state   *state
 	gateway *proxy.Gateway
@@ -37,6 +38,8 @@ func NewRuntimeApp(ctx context.Context, cfg Config, hooks ext.RuntimeHooks, log 
 	if cfg.AllowPrivateUpstreams && !hooks.SingleTenant {
 		return nil, errors.New("ALLOW_PRIVATE_UPSTREAMS=true would let every tenant into the private network: turn it off")
 	}
+	lines := newLogs()
+	log = slog.New(logHandler{Handler: log.Handler(), logs: lines})
 	bus, err := redis.Open(cfg.RedisURL)
 	if err != nil {
 		return nil, err
@@ -64,7 +67,7 @@ func NewRuntimeApp(ctx context.Context, cfg Config, hooks ext.RuntimeHooks, log 
 			http.Error(w, "starting", http.StatusServiceUnavailable)
 		}
 	})
-	return &App{cfg: cfg, log: log, bus: bus, state: s, gateway: g, handler: mux}, nil
+	return &App{cfg: cfg, log: log, logs: lines, bus: bus, state: s, gateway: g, handler: mux}, nil
 }
 
 // Close disconnects from Redis. Run does this itself.
@@ -82,6 +85,12 @@ func (a *App) Run(ctx context.Context) error {
 }
 
 func (a *App) serve(ctx context.Context, l net.Listener) error {
+	// The log goes on until everything else has stopped.
+	var sending sync.WaitGroup
+	logging, quiet := context.WithCancel(context.WithoutCancel(ctx))
+	sending.Go(func() { a.logs.send(logging, a.bus, a.log, a.state.quietLog("stream", "logs")) })
+	defer sending.Wait()
+	defer quiet()
 	ctx, stop := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	wg.Go(func() { a.state.follow(ctx) })

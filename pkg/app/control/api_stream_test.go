@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/authreins/ztg/internal/bus/redis"
 	"github.com/authreins/ztg/pkg/contracts"
 	"github.com/authreins/ztg/pkg/ext"
 )
@@ -30,12 +31,17 @@ func (c *console) serveAPI() string {
 	return srv.URL
 }
 
-// watch opens the stream and waits until it has begun.
+// watch opens the stream of the audit log and waits until it has begun.
 func (c *console) watch(url, user, query, lastID string) *liveView {
+	c.Helper()
+	return c.watchStream(url, "live", user, query, lastID)
+}
+
+func (c *console) watchStream(url, stream, user, query, lastID string) *liveView {
 	c.Helper()
 	ctx, cancel := context.WithCancel(c.Context())
 	c.Cleanup(cancel)
-	r, err := http.NewRequestWithContext(ctx, "GET", url+"/api/v1/stream/live"+query, nil)
+	r, err := http.NewRequestWithContext(ctx, "GET", url+"/api/v1/stream/"+stream+query, nil)
 	if err != nil {
 		c.Fatal(err)
 	}
@@ -81,23 +87,29 @@ func (v *liveView) line() string {
 // event returns the next event, and checks that its ID is its sequence number.
 func (v *liveView) event() (seq int, e body) {
 	v.Helper()
+	id, e := v.next("audit")
+	seq, err := strconv.Atoi(id)
+	if err != nil || e["seq"] != float64(seq) {
+		v.Fatalf("id = %q, seq = %v", id, e["seq"])
+	}
+	return seq, e
+}
+
+func (v *liveView) next(want string) (id string, e body) {
+	v.Helper()
 	line := v.line()
 	for ; line == "" || strings.HasPrefix(line, ":"); line = v.line() {
 	}
 	id, ok := strings.CutPrefix(line, "id: ")
 	kind := v.line()
 	data, ok2 := strings.CutPrefix(v.line(), "data: ")
-	if !ok || !ok2 || kind != "event: audit" || v.line() != "" {
+	if !ok || !ok2 || kind != "event: "+want || v.line() != "" {
 		v.Fatalf("not an event: %q %q %q", line, kind, data)
 	}
 	if err := json.Unmarshal([]byte(data), &e); err != nil {
 		v.Fatal(err)
 	}
-	seq, err := strconv.Atoi(id)
-	if err != nil || e["seq"] != float64(seq) {
-		v.Fatalf("id = %q, seq = %v", id, e["seq"])
-	}
-	return seq, e
+	return id, e
 }
 
 func (v *liveView) wantSeqs(want ...int) {
@@ -193,12 +205,19 @@ func TestLiveStreamEndsWithTheSession(t *testing.T) {
 	if got := v.line(); got != ": ping" {
 		t.Errorf("line = %q, want a ping", got)
 	}
+	c.save(c.event())
+	v.wantSeqs(1)
+	for range 4 {
+		if got := v.line(); got != "" && got != ": ping" {
+			t.Errorf("line = %q, want only pings", got) // such as the same event again
+		}
+	}
 	if _, err := c.admin.Exec(t.Context(), "DELETE FROM users WHERE email = 'viewer@example.com'"); err != nil {
 		t.Fatal(err)
 	}
 	v.ends()
 	c.save(c.event())
-	other.wantSeqs(1)
+	other.wantSeqs(1, 2)
 }
 
 func TestLiveStreamsAreLimited(t *testing.T) {
@@ -284,4 +303,67 @@ func TestLiveStreamMissesNothing(t *testing.T) {
 	for i := range writers * each {
 		v.wantSeqs(i + 1)
 	}
+}
+
+func TestLogStream(t *testing.T) {
+	c := newConsole(idleGateway(t))
+	url := c.serveAPI()
+	other, err := c.app.store.CreateTenant(t.Context(), "other", "Other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.addUser("stranger", other, "admin")
+	node := contracts.NewNodeID()
+	add := func(tenant contracts.TenantID, messages ...string) {
+		t.Helper()
+		var lines []redis.TenantLog
+		for _, m := range messages {
+			lines = append(lines, redis.TenantLog{Tenant: tenant, Line: contracts.LogLine{
+				Time: time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC), Level: "WARN", Message: m, Node: node, Attrs: map[string]string{"tool": "pay"},
+			}})
+		}
+		if err := c.api.bus.AppendLogs(t.Context(), lines); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := func(v *liveView, messages ...string) (last string) {
+		t.Helper()
+		for _, m := range messages {
+			id, e := v.next("log")
+			c.want("a line", e, body{"time": "2026-12-28T12:00:00Z", "level": "WARN", "message": m, "node": node, "attrs": body{"tool": "pay"}})
+			last = id
+		}
+		return last
+	}
+	empty := c.watchStream(url, "logs", "viewer", "", "")
+	stranger := c.watchStream(url, "logs", "stranger", "", "")
+	add(c.id, "one", "two")
+	add(other, "theirs")
+	first := want(empty, "one")
+	last := want(empty, "two")
+	want(stranger, "theirs")
+	views := []*liveView{
+		empty, c.watchStream(url, "logs", "viewer", "?after="+last, ""),
+		c.watchStream(url, "logs", "viewer", "?after="+first, last), // what the browser has seen counts more
+	}
+	all, missed := c.watchStream(url, "logs", "viewer", "", ""), c.watchStream(url, "logs", "viewer", "", first)
+	want(all, "one", "two")
+	want(missed, "two")
+	add(c.id, "three")
+	for _, v := range append(views, all, missed) {
+		want(v, "three")
+	}
+	var many []string
+	for i := range liveBacklog + 3 {
+		many = append(many, strconv.Itoa(i))
+	}
+	add(c.id, many...)
+	want(c.watchStream(url, "logs", "viewer", "", ""), many[3:]...)
+
+	for _, bad := range []string{"x", "-", "1", "1-", "-1", "1-1-1", "(1-1", "1-99999999999999999999", "%2B"} {
+		c.refused("viewer", "GET", "stream/logs?after="+bad, nil, 422, "INVALID")
+	}
+	c.refused("nobody", "GET", "stream/logs", nil, 401, "UNAUTHENTICATED")
+	down := newConsole(c.gateway, func(cfg *Config, _ *ext.ControlHooks) { cfg.RedisURL = "redis://127.0.0.1:1/0" })
+	down.refused("viewer", "GET", "stream/logs", nil, 503, "COORD_UNAVAILABLE")
 }

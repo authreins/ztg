@@ -12,6 +12,18 @@ type RuntimeNode struct {
 	// Tenants are those that some agent has called for since the start. A tenant must never
 	// see what this says about another one.
 	Tenants map[TenantID]TenantLoad `json:"tenants"`
+	// Log is the end of what it has logged about itself, the oldest line first. Only whoever
+	// runs the gateway may see it.
+	Log []LogLine `json:"log,omitempty"`
+}
+
+// LogLine is what a runtime has logged, without secrets and personal data.
+type LogLine struct {
+	Time    time.Time         `json:"time"`
+	Level   string            `json:"level"`
+	Message string            `json:"message"`
+	Node    NodeID            `json:"node"`
+	Attrs   map[string]string `json:"attrs,omitempty"`
 }
 
 // TenantLoad is what one runtime does for one tenant.

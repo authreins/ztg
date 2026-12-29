@@ -26,9 +26,11 @@ func (a *App) listRuntimes(r *request) (any, error) {
 		ID contracts.NodeID `json:"id"`
 		// Host is left out of a gateway with several tenants, whose servers are none of
 		// their business.
-		Host      string    `json:"host,omitempty"`
-		Version   string    `json:"version"`
-		StartedAt time.Time `json:"started_at"`
+		Host string `json:"host,omitempty"`
+		// Log is the runtime's own, and left out for the same reason.
+		Log       []contracts.LogLine `json:"log,omitempty"`
+		Version   string              `json:"version"`
+		StartedAt time.Time           `json:"started_at"`
 		// Online is false if the runtime has not been heard of lately.
 		Online      bool  `json:"online"`
 		LastSeenAgo int64 `json:"last_seen_seconds_ago"`
@@ -37,9 +39,9 @@ func (a *App) listRuntimes(r *request) (any, error) {
 	}
 	views := []view{}
 	for _, n := range nodes {
-		v := view{n.ID, "", n.Version, n.StartedAt, n.Age < nodeLost, int64(n.Age.Seconds()), n.Tenants[r.tenant]}
+		v := view{n.ID, "", nil, n.Version, n.StartedAt, n.Age < nodeLost, int64(n.Age.Seconds()), n.Tenants[r.tenant]}
 		if a.singleTenant {
-			v.Host = n.Host
+			v.Host, v.Log = n.Host, n.Log
 		}
 		views = append(views, v)
 	}

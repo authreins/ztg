@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"slices"
 	"strconv"
 	"sync"
@@ -58,30 +59,22 @@ func (s *streamCount) leave(id contracts.TenantID) {
 	}
 }
 
-// streamLive sends each new row of the audit log as a server-sent event. The event's ID is
-// the row's sequence number, which has no gaps. A browser that reconnects sends the last one
-// it got, and goes on from there. If it missed more than liveBacklog, it gets the newest.
-//
-// shortcut: each stream asks Postgres twice a second, revisit when hundreds are open.
-func (a *App) streamLive(r *request) (any, error) {
-	last, resume, err := streamStart(r)
-	if err != nil {
-		return nil, err
-	}
+// streamEvent is one server-sent event. A browser that reconnects names the last ID it got.
+type streamEvent struct {
+	id   string
+	data any
+}
+
+// stream sends what next returns as server-sent events, until the browser goes away or its user
+// has signed out. next is asked again and again, for what came after its last answer.
+func (a *App) stream(r *request, kind string, next func() ([]streamEvent, error)) (any, error) {
 	if !a.streams.enter(r.tenant) {
 		return nil, &httpjson.Problem{Status: http.StatusTooManyRequests, Code: "TOO_MANY_STREAMS", Message: "Too many live views are open. Close one first."}
 	}
 	defer a.streams.leave(r.tenant)
-	newest, err := a.store.AuditEntries(r.Context(), postgres.AuditFilter{Limit: 1})
+	events, err := next()
 	if err != nil {
 		return nil, err
-	}
-	head := int64(0)
-	if len(newest) > 0 {
-		head = newest[0].Seq
-	}
-	if !resume || last > head { // the log is shorter if the database was restored
-		last = head
 	}
 
 	r.w.Header().Set("Content-Type", "text/event-stream")
@@ -104,24 +97,17 @@ func (a *App) streamLive(r *request) (any, error) {
 	ping := time.NewTicker(cmp.Or(a.cfg.livePing, livePing))
 	defer ping.Stop()
 	for {
-		entries, err := a.store.AuditEntries(r.Context(), postgres.AuditFilter{After: last, Limit: liveBacklog})
-		if err != nil {
-			if r.Context().Err() == nil {
-				a.log.ErrorContext(r.Context(), "live_stream_failed", "error", err)
-			}
-			return streamed{}, nil
-		}
-		for _, e := range slices.Backward(entries) {
-			data, err := json.Marshal(viewEntry(e)) // on one line, as the format needs
+		for _, e := range events {
+			data, err := json.Marshal(e.data) // on one line, as the format needs
 			if err != nil {
-				a.log.ErrorContext(r.Context(), "live_stream_failed", "seq", e.Seq, "error", err)
+				a.log.ErrorContext(r.Context(), "live_stream_failed", "id", e.id, "error", err)
 				return streamed{}, nil
 			}
-			if send(fmt.Sprintf("id: %d\nevent: audit\ndata: %s\n\n", e.Seq, data)) != nil {
+			if send(fmt.Sprintf("id: %s\nevent: %s\ndata: %s\n\n", e.id, kind, data)) != nil {
 				return streamed{}, nil
 			}
-			last = e.Seq
 		}
+		events = nil
 		select {
 		case <-r.Context().Done():
 			return streamed{}, nil
@@ -132,20 +118,74 @@ func (a *App) streamLive(r *request) (any, error) {
 				return streamed{}, nil
 			}
 		case <-pause.C:
+			if events, err = next(); err != nil {
+				if r.Context().Err() == nil {
+					a.log.ErrorContext(r.Context(), "live_stream_failed", "error", err)
+				}
+				return streamed{}, nil
+			}
 		}
 	}
 }
 
-// streamStart returns the last event that the browser has. Without one, the stream starts
-// with the next event.
-func streamStart(r *request) (last int64, resume bool, err error) {
-	s := cmp.Or(r.Header.Get("Last-Event-ID"), r.URL.Query().Get("after"))
-	if s == "" {
-		return 0, false, nil
-	}
-	last, err = strconv.ParseInt(s, 10, 64)
+// resumeAfter is the ID of the last event that the browser has, or empty.
+func resumeAfter(r *request) string {
+	return cmp.Or(r.Header.Get("Last-Event-ID"), r.URL.Query().Get("after"))
+}
+
+// streamLive sends each new row of the audit log. The event's ID is the row's sequence number,
+// which has no gaps. A browser that missed more than liveBacklog gets the newest. Without an ID,
+// the stream starts with the next event.
+//
+// shortcut: each stream asks Postgres twice a second, revisit when hundreds are open.
+func (a *App) streamLive(r *request) (any, error) {
+	after := resumeAfter(r)
+	last, err := strconv.ParseInt(cmp.Or(after, "0"), 10, 64)
 	if err != nil || last < 0 {
-		return 0, false, invalid("after must be the sequence number of an event.")
+		return nil, invalid("after must be the sequence number of an event.")
 	}
-	return last, true, nil
+	newest, err := a.store.AuditEntries(r.Context(), postgres.AuditFilter{Limit: 1})
+	if err != nil {
+		return nil, err
+	}
+	head := int64(0)
+	if len(newest) > 0 {
+		head = newest[0].Seq
+	}
+	if after == "" || last > head { // the log is shorter if the database was restored
+		last = head
+	}
+	return a.stream(r, "audit", func() ([]streamEvent, error) {
+		entries, err := a.store.AuditEntries(r.Context(), postgres.AuditFilter{After: last, Limit: liveBacklog})
+		var events []streamEvent
+		for _, e := range slices.Backward(entries) {
+			last = e.Seq
+			events = append(events, streamEvent{strconv.FormatInt(e.Seq, 10), viewEntry(e)})
+		}
+		return events, err
+	})
+}
+
+var logID = regexp.MustCompile(`^[0-9]{1,19}-[0-9]{1,19}$`)
+
+// streamLogs sends what the runtimes have logged about the tenant's calls. Without an ID, it
+// starts with the newest lines that are there.
+//
+// shortcut: each stream asks Redis twice a second, revisit when hundreds are open.
+func (a *App) streamLogs(r *request) (any, error) {
+	last := resumeAfter(r)
+	if last != "" && !logID.MatchString(last) {
+		return nil, invalid("after must be the ID of a log line.")
+	}
+	return a.stream(r, "log", func() ([]streamEvent, error) {
+		ctx, cancel := r.status()
+		defer cancel()
+		entries, err := a.bus.Logs(ctx, r.tenant, last, liveBacklog)
+		var events []streamEvent
+		for _, e := range entries {
+			last = e.ID
+			events = append(events, streamEvent{e.ID, e.LogLine})
+		}
+		return events, err
+	})
 }

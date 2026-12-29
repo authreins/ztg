@@ -22,8 +22,9 @@ func (a *App) beat(ctx context.Context, every time.Duration) {
 	if err != nil {
 		log(ctx, err)
 	}
-	n := contracts.RuntimeNode{ID: contracts.NewNodeID(), Host: host, Version: version(), StartedAt: time.Now().UTC()}
+	n := contracts.RuntimeNode{ID: a.logs.node, Host: host, Version: version(), StartedAt: time.Now().UTC()}
 	for ctx.Err() == nil {
+		n.Log = a.logs.latest()
 		n.Tenants = map[contracts.TenantID]contracts.TenantLoad{}
 		for id, t := range a.state.known() {
 			n.Tenants[id] = contracts.TenantLoad{
