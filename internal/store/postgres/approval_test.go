@@ -280,3 +280,43 @@ func TestKillSwitchOrder(t *testing.T) {
 		}
 	}
 }
+
+// TestSaveReleased covers calls that a kill-switch stopped while they waited for approval.
+func TestSaveReleased(t *testing.T) {
+	a := newApprovalTenant(t)
+	pending, approved, sent, other := a.ask(time.Hour), a.ask(time.Hour), a.ask(time.Hour), a.ask(time.Hour)
+	for _, e := range []contracts.AuditEvent{pending, approved, sent, other} {
+		a.save(e)
+	}
+	for _, e := range []contracts.AuditEvent{approved, sent} {
+		if err := a.s.DecideApproval(a.ctx, a.keys.HITL, e.Approval.ID, a.user, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	done := *sent.Reservation
+	done.State, done.SentAt = contracts.StateCommitted, new(now)
+	sent.Reservation = &done
+	a.report(sent, contracts.ApprovalConsumed)
+
+	ids := []contracts.ReservationID{pending.Reservation.ID, approved.Reservation.ID, sent.Reservation.ID, contracts.NewReservationID()}
+	_, stranger := newTenant(t, a.s)
+	if err := a.s.SaveReleased(stranger, ids); err != nil {
+		t.Fatal(err)
+	}
+	a.wantStatus(pending.Approval.ID, "PENDING")
+	for range 2 {
+		if err := a.s.SaveReleased(a.ctx, ids); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, want := range []struct {
+		e              contracts.AuditEvent
+		ticket, budget string
+	}{{pending, "EXPIRED", "RELEASED"}, {approved, "EXPIRED", "RELEASED"}, {sent, "CONSUMED", "COMMITTED"}, {other, "PENDING", "RESERVED"}} {
+		a.wantStatus(want.e.Approval.ID, want.ticket)
+		got := queryStrings(t, connectAs(t, testURL), "SELECT state FROM quota_reservations WHERE tenant_id = $1 AND id = $2", a.id, want.e.Reservation.ID)
+		if !slices.Equal(got, []string{want.budget}) {
+			t.Errorf("reservation = %v, want %s", got, want.budget)
+		}
+	}
+}

@@ -36,9 +36,12 @@ const (
 
 var serverURL = cmp.Or(os.Getenv("ZTG_TEST_DATABASE_URL"), "postgres://ztg_admin:ztg_dev_only@127.0.0.1:55432/ztg")
 
+var testRedisURL = "redis://" + cmp.Or(os.Getenv("ZTG_TEST_REDIS_ADDR"), "127.0.0.1:56379") + "/" + testRedisDB
+
 // newConfig points at an empty database of the dev Postgres (`make dev-up`).
 func newConfig(t *testing.T) Config {
 	t.Helper()
+	cleanRedis(t)
 	conn, err := pgx.Connect(t.Context(), serverURL)
 	if err != nil {
 		t.Fatal(err)
@@ -64,7 +67,7 @@ func newConfig(t *testing.T) Config {
 		ListenAddr: "127.0.0.1:0", PublicURL: "http://localhost:3000",
 		// The other tests give the roles this password too, and the roles are shared.
 		AdminDatabaseURL: u.String(), DatabasePassword: "ztg_dev_only", MasterKey: bytes.Repeat([]byte{7}, 32),
-		bcryptCost: bcrypt.MinCost,
+		RedisURL: testRedisURL, bcryptCost: bcrypt.MinCost,
 	}
 }
 
@@ -305,6 +308,7 @@ func TestConfigFromEnv(t *testing.T) {
 		"ZTG_ADMIN_DATABASE_URL": "postgres://owner:s3cret@db:5432/ztg?sslmode=require",
 		"ZTG_DATABASE_PASSWORD":  "p@ss/word",
 		"ZTG_MASTER_KEY":         key,
+		"ZTG_REDIS_URL":          "rediss://user:s3cret@cache:6379/2",
 	}
 	env := func(change ...string) func(string) string {
 		return func(name string) string {
@@ -337,6 +341,10 @@ func TestConfigFromEnv(t *testing.T) {
 		{"ZTG_ADMIN_DATABASE_URL", "postgres://db/ztg?user=owner"},
 		{"ZTG_ADMIN_DATABASE_URL", "postgres://owner@db/ztg?password=s3cret"},
 		{"ZTG_DATABASE_PASSWORD", ""},
+		{"ZTG_REDIS_URL", ""},
+		{"ZTG_REDIS_URL", "cache:6379"},
+		{"ZTG_REDIS_URL", "redis://user:s3cret@cache:port"},
+		{"ZTG_REDIS_URL", "redis://cache?password=s3cret"},
 		{"ZTG_MASTER_KEY", ""},
 		{"ZTG_MASTER_KEY", "s3cret"},
 	} {
@@ -345,7 +353,7 @@ func TestConfigFromEnv(t *testing.T) {
 			t.Errorf("%s=%q: error = %v, want one that names it and shows no secret", tc.name, tc.value, err)
 		}
 	}
-	if _, err := ConfigFromEnv(func(string) string { return "" }); err == nil || strings.Count(err.Error(), "ZTG_") < 3 {
+	if _, err := ConfigFromEnv(func(string) string { return "" }); err == nil || strings.Count(err.Error(), "ZTG_") < 4 {
 		t.Errorf("error = %v, want every missing variable at once", err)
 	}
 }

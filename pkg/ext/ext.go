@@ -27,6 +27,10 @@ type Entitlements interface {
 
 // AuditSink receives a copy of audit events. The Postgres audit log is always
 // written, whatever the sink does.
+//
+// Export should return quickly, because events are exported before the next ones are saved.
+// Events of several tenants can come together, an event can come twice, and events whose
+// export fails are not sent again.
 type AuditSink interface {
 	Export(ctx context.Context, events []contracts.AuditEvent) error
 }

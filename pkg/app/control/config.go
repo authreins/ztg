@@ -7,6 +7,7 @@ import (
 	"net/url"
 
 	"github.com/authreins/ztg/internal/auth"
+	"github.com/authreins/ztg/internal/bus/redis"
 )
 
 // Config is what ztg-control needs to start.
@@ -18,6 +19,7 @@ type Config struct {
 	AdminDatabaseURL string
 	// DatabasePassword is set for the two restricted roles that everything else uses.
 	DatabasePassword string
+	RedisURL         string
 	MasterKey        []byte
 
 	bcryptCost int // only tests set it
@@ -34,6 +36,7 @@ func ConfigFromEnv(getenv func(string) string) (Config, error) {
 		PublicURL:        cmp.Or(getenv("ZTG_PUBLIC_URL"), "http://localhost:3000"),
 		AdminDatabaseURL: getenv("ZTG_ADMIN_DATABASE_URL"),
 		DatabasePassword: getenv("ZTG_DATABASE_PASSWORD"),
+		RedisURL:         getenv("ZTG_REDIS_URL"),
 	}
 	var errs []error
 	if _, err := roleURL(cfg, appRole); err != nil {
@@ -41,6 +44,9 @@ func ConfigFromEnv(getenv func(string) string) (Config, error) {
 	}
 	if cfg.DatabasePassword == "" {
 		errs = append(errs, errors.New("ZTG_DATABASE_PASSWORD is not set"))
+	}
+	if _, err := redis.ParseURL(cfg.RedisURL); err != nil {
+		errs = append(errs, fmt.Errorf("ZTG_REDIS_URL: %w", err))
 	}
 	var err error
 	if cfg.MasterKey, err = auth.ParseMasterKey(getenv("ZTG_MASTER_KEY")); err != nil {
@@ -52,7 +58,10 @@ func ConfigFromEnv(getenv func(string) string) (Config, error) {
 	return cfg, nil
 }
 
-const appRole = "ztg_app"
+const (
+	appRole   = "ztg_app"
+	relayRole = "ztg_outbox_relay"
+)
 
 // roleURL is the admin URL with a restricted role signed in instead.
 func roleURL(cfg Config, role string) (string, error) {

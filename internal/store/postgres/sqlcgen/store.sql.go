@@ -365,8 +365,13 @@ func (q *Queries) LockPolicyState(ctx context.Context, tenantID contracts.Tenant
 
 const lockUnpublishedEvents = `-- name: LockUnpublishedEvents :many
 SELECT id, tenant_id, topic, payload FROM outbox_events
-WHERE published_at IS NULL ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED
+WHERE published_at IS NULL AND id > $1 ORDER BY id LIMIT $2 FOR UPDATE SKIP LOCKED
 `
+
+type LockUnpublishedEventsParams struct {
+	AfterID int64
+	MaxRows int32
+}
 
 type LockUnpublishedEventsRow struct {
 	ID       int64
@@ -375,8 +380,8 @@ type LockUnpublishedEventsRow struct {
 	Payload  []byte
 }
 
-func (q *Queries) LockUnpublishedEvents(ctx context.Context, limit int32) ([]LockUnpublishedEventsRow, error) {
-	rows, err := q.db.Query(ctx, lockUnpublishedEvents, limit)
+func (q *Queries) LockUnpublishedEvents(ctx context.Context, arg LockUnpublishedEventsParams) ([]LockUnpublishedEventsRow, error) {
+	rows, err := q.db.Query(ctx, lockUnpublishedEvents, arg.AfterID, arg.MaxRows)
 	if err != nil {
 		return nil, err
 	}
@@ -426,6 +431,26 @@ func (q *Queries) ReconcileReservation(ctx context.Context, arg ReconcileReserva
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const releaseReservation = `-- name: ReleaseReservation :exec
+WITH released AS (
+    UPDATE quota_reservations r SET state = 'RELEASED', updated_at = now()
+    WHERE r.tenant_id = $1 AND r.id = $2 AND r.state = 'RESERVED'
+)
+UPDATE hitl_tickets t SET status = 'EXPIRED'
+WHERE t.tenant_id = $1 AND t.reservation_id = $2 AND t.status IN ('PENDING', 'APPROVED')
+`
+
+type ReleaseReservationParams struct {
+	TenantID contracts.TenantID
+	ID       contracts.ReservationID
+}
+
+// Only for a call that was never sent, so its approval, if any, was not used either.
+func (q *Queries) ReleaseReservation(ctx context.Context, arg ReleaseReservationParams) error {
+	_, err := q.db.Exec(ctx, releaseReservation, arg.TenantID, arg.ID)
+	return err
 }
 
 const setActiveVersion = `-- name: SetActiveVersion :exec

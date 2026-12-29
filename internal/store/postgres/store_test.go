@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
 	"testing"
@@ -352,6 +353,45 @@ func TestRelay(t *testing.T) {
 	}
 	if n, err := r2.Publish(t.Context(), 10, func(context.Context, engine.OutboxEvent) error { return nil }); err != nil || n != 1 {
 		t.Errorf("Publish after the crash = %d, %v, want the event again", n, err)
+	}
+}
+
+// TestRelayGetsPastBadEvents makes sure that events which keep failing never hold back a
+// kill-switch that comes after them.
+func TestRelayGetsPastBadEvents(t *testing.T) {
+	s, r := openStore(t), openRelay(t)
+	id, ctx := newTenant(t, s)
+	for range 5 {
+		if _, err := publish(ctx, s, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.SetKillSwitch(ctx, engine.KillSwitch{Target: engine.TargetTenant(), On: true}, ""); err != nil {
+		t.Fatal(err)
+	}
+	tries, broken := 0, errors.New("broken event")
+	send := func(_ context.Context, e engine.OutboxEvent) error {
+		if e.TenantID != id {
+			return nil // left over from other tests
+		}
+		tries++
+		if e.Topic == engine.TopicPolicy {
+			return broken
+		}
+		return nil
+	}
+	if n, err := r.Publish(t.Context(), 2, send); n < 1 || !errors.Is(err, broken) || tries != 6 {
+		t.Errorf("Publish = %d, %v after %d tries, want the kill-switch sent after 6", n, err, tries)
+	}
+
+	// Nothing gets through while Redis is away, so the rest is not even tried.
+	tries, broken = 0, fmt.Errorf("%w: no route", engine.ErrCoordUnavailable)
+	if n, err := r.Publish(t.Context(), 2, send); n != 0 || !errors.Is(err, broken) || tries != 1 {
+		t.Errorf("Publish without Redis = %d, %v after %d tries, want 1", n, err, tries)
+	}
+	broken = nil
+	if n, err := r.Publish(t.Context(), 2, send); n != 5 || err != nil {
+		t.Errorf("Publish = %d, %v, want the 5 policies", n, err)
 	}
 }
 

@@ -377,6 +377,19 @@ func (s *Store) ReconcileReservation(ctx context.Context, id contracts.Reservati
 	})
 }
 
+// SaveReleased records that a kill-switch has given back the budget of calls which were
+// waiting to be sent, and closes their approvals. Calls that went out are left alone.
+func (s *Store) SaveReleased(ctx context.Context, ids []contracts.ReservationID) error {
+	return s.InTenant(ctx, func(tenantID contracts.TenantID, q *sqlcgen.Queries) error {
+		for _, id := range ids {
+			if err := q.ReleaseReservation(ctx, sqlcgen.ReleaseReservationParams{TenantID: tenantID, ID: id}); err != nil {
+				return fmt.Errorf("release reservation: %w", err)
+			}
+		}
+		return nil
+	})
+}
+
 // AuditRows returns up to limit rows of the tenant's chain after a sequence number, in
 // order, ready for audit.Verify.
 func (s *Store) AuditRows(ctx context.Context, afterSeq int64, limit int32) ([]audit.Row, error) {

@@ -7,9 +7,12 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"time"
 
+	"github.com/authreins/ztg/internal/auth"
 	"github.com/authreins/ztg/internal/auth/login"
+	"github.com/authreins/ztg/internal/bus/redis"
 	"github.com/authreins/ztg/internal/store/postgres"
 	"github.com/authreins/ztg/internal/tenant"
 	"github.com/authreins/ztg/pkg/contracts"
@@ -26,12 +29,18 @@ const (
 type App struct {
 	cfg     Config
 	log     *slog.Logger
+	keys    auth.Keys
 	store   *postgres.Store
+	relay   *postgres.Relay
+	bus     *redis.Bus
+	sink    ext.AuditSink
+	replica string
 	handler http.Handler
 }
 
 // NewControlApp migrates the database and wires the management plane. Several replicas may
-// start at once. The caller must call Run or Close.
+// start at once. Redis may be down: changes then wait in Postgres until it is back. The
+// caller must call Run or Close.
 func NewControlApp(ctx context.Context, cfg Config, hooks ext.ControlHooks, log *slog.Logger) (*App, error) {
 	if hooks.Auth == nil && !hooks.SingleTenant {
 		return nil, errors.New("the local login serves one tenant only: set ControlHooks.Auth, or SingleTenant")
@@ -40,16 +49,40 @@ func NewControlApp(ctx context.Context, cfg Config, hooks ext.ControlHooks, log 
 	if err := postgres.Migrate(ctx, cfg.AdminDatabaseURL, passwords, time.Now()); err != nil {
 		return nil, fmt.Errorf("migrate the database: %w", err)
 	}
-	store, err := openStore(ctx, cfg)
-	if err != nil {
-		return nil, err
+	app := &App{cfg: cfg, log: log, sink: hooks.AuditSink}
+	if app.sink == nil {
+		app.sink = ext.NoopAuditSink{}
 	}
-	app := &App{cfg: cfg, log: log, store: store}
-	if app.handler, err = app.routes(ctx, hooks); err != nil {
+	if err := app.open(ctx, hooks); err != nil {
 		app.Close()
 		return nil, err
 	}
 	return app, nil
+}
+
+func (a *App) open(ctx context.Context, hooks ext.ControlHooks) error {
+	var err error
+	if a.keys, err = auth.DeriveKeys(a.cfg.MasterKey); err != nil {
+		return err
+	}
+	if a.replica, err = os.Hostname(); err != nil {
+		return err
+	}
+	if a.bus, err = redis.Open(a.cfg.RedisURL); err != nil {
+		return err
+	}
+	if a.store, err = openStore(ctx, a.cfg); err != nil {
+		return err
+	}
+	relayURL, err := roleURL(a.cfg, relayRole)
+	if err != nil {
+		return err
+	}
+	if a.relay, err = postgres.OpenRelay(ctx, relayURL); err != nil {
+		return err
+	}
+	a.handler, err = a.routes(ctx, hooks)
+	return err
 }
 
 func (a *App) routes(ctx context.Context, hooks ext.ControlHooks) (http.Handler, error) {
@@ -99,16 +132,35 @@ func (a *App) localLogin(ctx context.Context) (*login.Local, error) {
 // Handler serves the API.
 func (a *App) Handler() http.Handler { return a.handler }
 
-// Close disconnects from the database. Run does this itself.
-func (a *App) Close() { a.store.Close() }
+// Close disconnects from Postgres and Redis. Run does this itself.
+func (a *App) Close() {
+	if a.relay != nil {
+		a.relay.Close()
+	}
+	if a.store != nil {
+		a.store.Close()
+	}
+	if a.bus != nil {
+		_ = a.bus.Close()
+	}
+}
 
-// Run serves until ctx ends, and then lets the requests in progress finish.
+// Run serves and works in the background until ctx ends, and then lets the requests and the
+// work in progress finish.
 func (a *App) Run(ctx context.Context) error {
 	defer a.Close()
 	l, err := (&net.ListenConfig{}).Listen(ctx, "tcp", a.cfg.ListenAddr)
 	if err != nil {
 		return err
 	}
+	return a.serve(ctx, l)
+}
+
+func (a *App) serve(ctx context.Context, l net.Listener) error {
+	ctx, stop := context.WithCancel(ctx)
+	wait := a.startWorkers(ctx)
+	defer wait()
+	defer stop()
 	srv := &http.Server{
 		Handler: a.handler, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 2 * time.Minute,
 		ErrorLog: slog.NewLogLogger(a.log.Handler(), slog.LevelWarn),

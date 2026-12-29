@@ -58,6 +58,15 @@ ON CONFLICT (tenant_id, id) DO UPDATE SET
 UPDATE quota_reservations SET state = sqlc.arg(state), updated_at = now()
 WHERE tenant_id = $1 AND id = $2 AND state = 'IN_DOUBT';
 
+-- Only for a call that was never sent, so its approval, if any, was not used either.
+-- name: ReleaseReservation :exec
+WITH released AS (
+    UPDATE quota_reservations r SET state = 'RELEASED', updated_at = now()
+    WHERE r.tenant_id = sqlc.arg(tenant_id) AND r.id = sqlc.arg(id) AND r.state = 'RESERVED'
+)
+UPDATE hitl_tickets t SET status = 'EXPIRED'
+WHERE t.tenant_id = sqlc.arg(tenant_id) AND t.reservation_id = sqlc.arg(id) AND t.status IN ('PENDING', 'APPROVED');
+
 -- A ticket for an agent that was deleted in the meantime is not needed anymore.
 -- name: InsertTicket :exec
 INSERT INTO hitl_tickets (tenant_id, id, agent_id, connector, tool_name, args_sha256, redacted_args, reservation_id, expires_at)
@@ -88,7 +97,7 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND scope = sqlc.arg(scope) AND agent_id I
 
 -- name: LockUnpublishedEvents :many
 SELECT id, tenant_id, topic, payload FROM outbox_events
-WHERE published_at IS NULL ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED;
+WHERE published_at IS NULL AND id > sqlc.arg(after_id) ORDER BY id LIMIT sqlc.arg(max_rows) FOR UPDATE SKIP LOCKED;
 
 -- name: MarkPublished :exec
 UPDATE outbox_events SET published_at = now() WHERE id = ANY(sqlc.arg(ids)::bigint[]);

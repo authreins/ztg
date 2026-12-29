@@ -10,10 +10,15 @@ import (
 	"time"
 
 	goredis "github.com/redis/go-redis/v9"
+	"github.com/redis/go-redis/v9/logging"
 
 	"github.com/authreins/ztg/internal/engine"
 	"github.com/authreins/ztg/pkg/contracts"
 )
+
+// go-redis prints every failed connection to stderr. The callers log the same errors, but in
+// ZTG's own format and not on every try.
+func init() { logging.Disable() }
 
 //go:embed scripts/*.lua
 var scriptFiles embed.FS
@@ -53,6 +58,27 @@ var _ engine.Bus = (*Bus)(nil)
 
 func NewBus(rdb goredis.UniversalClient) *Bus {
 	return &Bus{rdb: rdb, poll: approvalPoll, auditRetry: auditRetry}
+}
+
+// Open connects on first use, so it succeeds even while Redis is down.
+func Open(url string) (*Bus, error) {
+	o, err := ParseURL(url)
+	if err != nil {
+		return nil, err
+	}
+	return NewBus(goredis.NewClient(o)), nil
+}
+
+func (b *Bus) Close() error { return b.rdb.Close() }
+
+// ParseURL reads redis://user:password@host:port/database, or rediss:// for TLS.
+func ParseURL(url string) (*goredis.Options, error) {
+	o, err := goredis.ParseURL(url)
+	if err != nil {
+		// The cause stays out, because it can quote the password.
+		return nil, errors.New("must look like redis://user:password@host:6379/0")
+	}
+	return o, nil
 }
 
 // tenantPrefix starts every key of a tenant. The braces are part of the key: they keep a
