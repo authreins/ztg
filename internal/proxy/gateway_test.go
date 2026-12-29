@@ -592,6 +592,38 @@ func TestGatewayOutcomes(t *testing.T) {
 	}
 }
 
+// TestGatewayChecksAnswers covers a server that also says "no error" when a call has to wait.
+func TestGatewayChecksAnswers(t *testing.T) {
+	profile := strings.Replace(shopProfile, "{tool: buy, action_class: write}", "{tool: buy, action_class: write, answer: {done: {object: refund}, refused: 'No such .*'}}", 1)
+	for name, tt := range map[string]struct{ result, state string }{
+		"done":                   {`"structuredContent":{"object":"refund"},"content":[]`, "COMMITTED"},
+		"waits for a person":     {`"structuredContent":{"object":"approval"},"content":[{"type":"text","text":"NOT DONE YET"}]`, "IN_DOUBT"},
+		"only text":              {`"content":[{"type":"text","text":"NOT DONE YET"}]`, "IN_DOUBT"},
+		"text that looks done":   {`"content":[{"type":"text","text":"{\"object\":\"refund\"}"}]`, "IN_DOUBT"},
+		"a refusal":              {`"isError":true,"content":[{"type":"text","text":"No such charge"}]`, "RELEASED"},
+		"another error":          {`"isError":true,"content":[{"type":"text","text":"Oops. No such charge"}]`, "IN_DOUBT"},
+		"a refusal and more":     {`"isError":true,"content":[{"type":"text","text":"No such charge"},{"type":"text","text":"but"}]`, "IN_DOUBT"},
+		"a refusal and no error": {`"content":[{"type":"text","text":"No such charge"}]`, "IN_DOUBT"},
+		"done with an error":     {`"isError":true,"structuredContent":{"object":"refund"},"content":[]`, "IN_DOUBT"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := newShop(t, true)
+			s.raw = func(w http.ResponseWriter, _ *http.Request, id json.RawMessage) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{%s}}`, id, tt.result)
+			}
+			w := newWorld(t, s)
+			w.connectors[0].Profile = profile
+			w.publish()
+			res, p := w.call(w.client("", nil), "shop__buy", nil)
+			w.want("state", w.bus.last(), tt.state)
+			w.want("ZTG's own answer", p.Status, contracts.DenyStatus("")) // the agent gets the server's
+			w.want("is an error", res.IsError, strings.Contains(tt.result, "isError"))
+		})
+	}
+}
+
 func TestGatewayReadThatFails(t *testing.T) {
 	s := newShop(t, true)
 	s.raw = func(w http.ResponseWriter, _ *http.Request, _ json.RawMessage) { w.WriteHeader(500) }

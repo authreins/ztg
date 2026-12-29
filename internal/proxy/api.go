@@ -162,12 +162,13 @@ func (g *Gateway) callAPI(ctx context.Context, d engine.Dispatch, in *apiRequest
 			return own(contracts.StatusUpstreamUnavailable, "the connector's server gave no usable answer; try again later"), engine.OutcomeUnknown
 		}
 		return own(contracts.StatusOutcomeUnknown, "the call was sent, but nobody knows whether it happened; do not repeat it until an operator has checked"), engine.OutcomeUnknown
-	case res.StatusCode == http.StatusUnauthorized:
+	}
+	outcome := httpOutcome(conn.Operation(in.op.Tool).Answer, res.StatusCode, body)
+	if res.StatusCode == http.StatusUnauthorized {
 		// The agent would take this for a problem with its own token.
 		log.ErrorContext(ctx, "key_refused")
-		return own(contracts.StatusSecretUnavailable, "the connector's server refused the connector's key; an operator must check it"), engine.HTTPOutcome(res.StatusCode)
+		return own(contracts.StatusSecretUnavailable, "the connector's server refused the connector's key; an operator must check it"), outcome
 	}
-	outcome := engine.HTTPOutcome(res.StatusCode)
 	header := http.Header{}
 	watched := bytes.NewBuffer(body)
 	for _, name := range passedOn {

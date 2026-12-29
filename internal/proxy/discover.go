@@ -118,6 +118,8 @@ type guard struct {
 	header, value string
 	// once is set if a request must not be repeated even with the same header.
 	once bool
+	// answer says what the tool's result proves.
+	answer *policy.AnswerSpec
 	// sent is set as soon as a call may have reached the upstream.
 	sent atomic.Bool
 

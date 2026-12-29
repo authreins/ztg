@@ -35,7 +35,7 @@ With the same settings, `ztg-ctl` also makes agent tokens and tries out calls wi
 
 ```sh
 go run ./cmd/ztg-ctl mint-token my-agent --trigger interactive
-go run ./cmd/ztg-ctl simulate my-agent stripe-api create_refund --trigger cron --args '{"amount": 2000, "currency": "usd"}'
+go run ./cmd/ztg-ctl simulate my-agent stripe-api create_refund --trigger cron --args '{"charge": "ch_1", "amount": 2000}'
 ```
 
 ## Before you open a pull request

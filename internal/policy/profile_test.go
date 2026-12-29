@@ -134,6 +134,57 @@ func TestTextAttributes(t *testing.T) {
 	}
 }
 
+func TestAnswer(t *testing.T) {
+	const text = "version: 1\nname: p\nkind: openapi\nidempotency: {strategy: none}\noperations:\n  - {tool: pay, method: POST, path: /a, action_class: write, answer: ANSWER}\n"
+	parse := func(answer string) (*AnswerSpec, error) {
+		p, err := ParseProfile([]byte(strings.Replace(text, "ANSWER", answer, 1)))
+		if err != nil {
+			return nil, err
+		}
+		return p.Operation("pay").Answer, nil
+	}
+	a, err := parse(`{done: {object: refund, state.ok: "yes"}, held: {error.code: wait, error.type: wait}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := map[string]any{"ok": "yes"}
+	for name, tt := range map[string]struct {
+		answer          map[string]any
+		confirms, holds bool
+	}{
+		"all values":    {map[string]any{"object": "refund", "state": state, "more": 1}, true, false},
+		"one is wrong":  {map[string]any{"object": "approval", "state": state}, false, false},
+		"one is gone":   {map[string]any{"object": "refund"}, false, false},
+		"no text":       {map[string]any{"object": map[string]any{}, "state": state}, false, false},
+		"nothing":       {nil, false, false},
+		"held by code":  {map[string]any{"error": map[string]any{"code": "wait"}}, false, true},
+		"held by type":  {map[string]any{"error": map[string]any{"code": "x", "type": "wait"}}, false, true},
+		"another error": {map[string]any{"error": map[string]any{"code": "x"}}, false, false},
+	} {
+		if a.Confirms(tt.answer) != tt.confirms || a.Holds(tt.answer) != tt.holds {
+			t.Errorf("%s: confirms %t, holds %t", name, !tt.confirms, !tt.holds)
+		}
+	}
+	if a = nil; !a.Confirms(nil) || a.Holds(nil) || a.Refuses("") {
+		t.Error("without a spec, the usual signs must count")
+	}
+	for _, bad := range []string{"{}", "{done: {a.: x}}", "{held: {.a: x}}", "{refused: x}", "{done: {a: }}", "{sure: {a: x}}"} {
+		if _, err := parse(bad); err == nil {
+			t.Errorf("%s: accepted", bad)
+		}
+	}
+	const tool = "version: 1\nname: p\nkind: mcp\nidempotency: {strategy: none}\noperations:\n  - {tool: x, action_class: "
+	for rest, ok := range map[string]bool{"write, answer: {refused: 'no .*'}}": true, "write, answer: {held: {a: b}}}": false, "read, answer: {done: {a: b}}}": false, "write, answer: {refused: '('}}": false} {
+		p, err := ParseProfile([]byte(tool + rest))
+		if (err == nil) != ok {
+			t.Errorf("%s: %v", rest, err)
+		}
+		if ok && (!p.Operation("x").Answer.Refuses("no stock") || p.Operation("x").Answer.Refuses("so no stock")) {
+			t.Error("the pattern must match the whole text")
+		}
+	}
+}
+
 func TestUnknownToolIsAnUntrustedWrite(t *testing.T) {
 	p, err := ParseProfile([]byte("version: 1\nname: p\nkind: mcp\nidempotency: {strategy: none}\noperations:\n  - {tool: look, action_class: read}\n"))
 	if err != nil {

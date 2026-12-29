@@ -39,6 +39,7 @@ func (g *Gateway) callMCP(ctx context.Context, d engine.Dispatch, tool string, a
 		return reply{status: contracts.StatusSecretUnavailable, why: []string{"the connector's key cannot be fetched; an operator must check it"}}, engine.OutcomeNotSent
 	}
 	watch, client := guarded(g.Client, secret, g.Engine.CallTimeout)
+	watch.answer = conn.Operation(tool).Answer
 	args = watch.identify(conn.Profile, d.IdempotencyKey, args)
 
 	offered, _ := g.tools.offer(ctx, conn) // only for the version, which may be missing
@@ -112,7 +113,7 @@ func (g *guard) outcome(ctx context.Context, res *mcp.CallToolResult, err error)
 	case err == nil && res.NeedsInput():
 		return engine.OutcomeUnknown
 	case err == nil:
-		return engine.RPCOutcome(0, res.IsError)
+		return toolOutcome(g.answer, res)
 	case ctx.Err() != nil:
 		return engine.OutcomeUnknown
 	case status < 200 || status >= 300:
@@ -123,6 +124,34 @@ func (g *guard) outcome(ctx context.Context, res *mcp.CallToolResult, err error)
 		return engine.RPCOutcome(e.Code, false)
 	}
 	return engine.OutcomeUnknown
+}
+
+// toolOutcome judges a tool's result, with what the connector's profile says about its answers.
+func toolOutcome(spec *policy.AnswerSpec, res *mcp.CallToolResult) engine.Outcome {
+	outcome := engine.RPCOutcome(0, res.IsError)
+	if outcome == engine.OutcomeDone {
+		if data, _ := res.StructuredContent.(map[string]any); !spec.Confirms(data) {
+			return engine.OutcomeUnknown
+		}
+	} else if len(res.Content) == 1 {
+		if said, ok := res.Content[0].(*mcp.TextContent); ok && spec.Refuses(said.Text) {
+			return engine.OutcomeRejected
+		}
+	}
+	return outcome
+}
+
+// httpOutcome is toolOutcome for the answer of a REST API.
+func httpOutcome(spec *policy.AnswerSpec, status int, body []byte) engine.Outcome {
+	outcome := engine.HTTPOutcome(status)
+	var data map[string]any
+	if spec != nil {
+		_ = json.Unmarshal(body, &data) // no data confirms nothing
+	}
+	if outcome == engine.OutcomeDone && !spec.Confirms(data) || outcome == engine.OutcomeRejected && spec.Holds(data) {
+		return engine.OutcomeUnknown
+	}
+	return outcome
 }
 
 func (g *guard) answered() int {

@@ -551,6 +551,40 @@ func TestAPIOutcomes(t *testing.T) {
 	}
 }
 
+// TestAPIChecksAnswers covers a vendor that refuses a call, but may still make it later.
+func TestAPIChecksAnswers(t *testing.T) {
+	profile := strings.Replace(restProfile, "path: /v1/items, action_class: write}", "path: /v1/items, action_class: write, answer: {done: {object: refund}, held: {error.code: approval_required}}}", 1)
+	for name, tt := range map[string]struct {
+		status      int
+		body, state string
+	}{
+		"done":               {200, `{"object":"refund"}`, "COMMITTED"},
+		"waits for a person": {200, `{"object":"approval_request"}`, "IN_DOUBT"},
+		"accepted only":      {202, ``, "IN_DOUBT"},
+		"a list":             {200, `[{"object":"refund"}]`, "IN_DOUBT"},
+		"cut off":            {200, `{"object":"refund"`, "IN_DOUBT"},
+		"refused":            {400, `{"error":{"code":"parameter_unknown"}}`, "RELEASED"},
+		"refused, no JSON":   {404, `gone`, "RELEASED"},
+		"held with 400":      {400, `{"error":{"code":"approval_required"}}`, "IN_DOUBT"},
+		"held with 401":      {401, `{"error":{"code":"approval_required"}}`, "IN_DOUBT"},
+		"held with 403":      {403, `{"error":{"code":"approval_required"}}`, "IN_DOUBT"},
+		"fails":              {500, `{"object":"refund"}`, "IN_DOUBT"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			v := newVendor(t)
+			v.answer = func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tt.status)
+				_, _ = io.WriteString(w, tt.body)
+			}
+			w := newWorld(t)
+			w.rest(v, profile)
+			w.api("POST", "/rest/v1/items", jsonBody, `{"a":1}`)
+			w.want("state", w.bus.last(), tt.state)
+		})
+	}
+}
+
 func TestAPIIdempotencyKey(t *testing.T) {
 	v := newVendor(t)
 	w := newWorld(t)

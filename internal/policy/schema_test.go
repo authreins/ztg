@@ -88,6 +88,24 @@ func TestPackRuleConnector(t *testing.T) {
 	}
 }
 
+func TestQuotaOverAllConnectors(t *testing.T) {
+	d, err := ParsePack([]byte(strings.Replace(validPack, "id: daily", "id: daily\n    all_connectors: true", 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Rules[0].Connector != "stripe" || d.Quotas[0].Connector != "" {
+		t.Errorf("connectors = %q, %q; want stripe and none", d.Rules[0].Connector, d.Quotas[0].Connector)
+	}
+	for _, bad := range []string{
+		strings.Replace(validPack, "id: daily", "id: daily\n    all_connectors: true\n    connector: stripe", 1),
+		strings.Replace(validPack, "effect: ALLOW", "effect: ALLOW\n    all_connectors: true", 1), // a rule could allow too much
+	} {
+		if _, err := ParsePack([]byte(bad)); err == nil {
+			t.Errorf("accepted:\n%s", bad)
+		}
+	}
+}
+
 func TestZeroCapsAreValid(t *testing.T) {
 	if _, err := ParsePack([]byte(strings.Replace(validPack, "max_cents: 50000", "max_cents: 0", 1))); err != nil {
 		t.Errorf("a cap of zero must be allowed: %v", err)

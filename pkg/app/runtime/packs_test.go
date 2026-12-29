@@ -46,8 +46,13 @@ func newStarters(t *testing.T, hold time.Duration) *starters {
 			r.Method, r.RequestURI, string(body), r.Header.Get("Authorization"), r.Header.Get("Idempotency-Key"),
 		}, "|"))
 		w.Header().Set("Content-Type", "application/json")
+		if status == 200 && r.Method == "POST" && strings.Contains(string(body), "currency=") {
+			w.WriteHeader(400) // as Stripe does
+			_, _ = io.WriteString(w, `{"error":{"code":"parameter_unknown","message":"Received unknown parameter: currency"}}`)
+			return
+		}
 		w.WriteHeader(status)
-		_, _ = io.WriteString(w, `{"id":"1"}`)
+		_, _ = io.WriteString(w, `{"id":"re_1","object":"refund"}`)
 	}))
 	t.Cleanup(vendor.Close)
 	take := func() []string {
@@ -124,7 +129,7 @@ func (s *starters) send(ctx context.Context, method, path, body string, header .
 func TestApprovalWhileTheClientLeaves(t *testing.T) {
 	s := newStarters(t, 45*time.Second)
 	const calls = 16
-	refund := func(i int) string { return fmt.Sprintf("charge=ch_%d&amount=5001&currency=usd", 100+i) }
+	refund := func(i int) string { return fmt.Sprintf("charge=ch_%d&amount=5001", 100+i) }
 	var clients sync.WaitGroup
 	var leave [calls]context.CancelFunc
 	for i := range calls {
@@ -177,30 +182,35 @@ func TestStarterPackOverHTTP(t *testing.T) {
 
 	try("invoices", "GET", "stripe-api/v1/invoices?limit=3", "", 200, "")
 	p.want("sent", take(), []string{"GET|/v1/invoices?limit=3||Bearer " + canary + "|"})
-	const refund = "charge=ch_1&amount=4999&currency=usd&metadata[order]=6"
+	const refund = "charge=ch_1&amount=4999&metadata[order]=6"
 	answer(500)
 	try("refund that fails", "POST", "stripe-api/v1/refunds", refund, 500, "")
 	answer(200)
 	try("the same again", "POST", "stripe-api/v1/refunds", refund, 200, "")
 	sent := take()
-	if len(sent) != 2 || sent[0] != sent[1] || !strings.HasPrefix(sent[0], "POST|/v1/refunds|charge=ch_1&amount=4999&currency=usd&metadata%5Border%5D=6|Bearer ") || !strings.Contains(sent[0], "|ztg_res_") {
+	if len(sent) != 2 || sent[0] != sent[1] || !strings.HasPrefix(sent[0], "POST|/v1/refunds|charge=ch_1&amount=4999&metadata%5Border%5D=6|Bearer ") || !strings.Contains(sent[0], "|ztg_res_") {
 		t.Errorf("a repeated refund was sent as %q", sent)
 	}
-	try("large refund", "POST", "stripe-api/v1/refunds", "charge=ch_1&amount=50001&currency=usd", 403, contracts.StatusPolicyDenied)
-	try("refund in two parts", "POST", "stripe-api/v1/refunds?amount=1", "charge=ch_1&amount=50001&currency=usd", 400, contracts.StatusInvalidArguments)
-	try("refund to an address", "POST", "stripe-api/v1/refunds", "charge=ch_1&amount=1&currency=usd&instructions_email=a@b.c", 403, contracts.StatusPolicyDenied)
-	try("payout", "POST", "stripe-api/v1/payouts", "amount=1&currency=usd", 403, contracts.StatusPolicyDenied)
-	const small = "charge=ch_9&amount=1&currency=usd"
+	try("large refund", "POST", "stripe-api/v1/refunds", "charge=ch_1&amount=50001", 403, contracts.StatusPolicyDenied)
+	try("refund in two parts", "POST", "stripe-api/v1/refunds?amount=1", "charge=ch_1&amount=50001", 400, contracts.StatusInvalidArguments)
+	try("refund to an address", "POST", "stripe-api/v1/refunds", "charge=ch_1&amount=1&instructions_email=a@b.c", 403, contracts.StatusPolicyDenied)
+	try("refund of everything", "POST", "stripe-api/v1/refunds", "charge=ch_1", 403, contracts.StatusPolicyDenied)
+	try("refund of nothing", "POST", "stripe-api/v1/refunds", "charge=ch_1&amount=0", 403, contracts.StatusPolicyDenied)
+	try("refund in euros", "POST", "stripe-api/v1/refunds", "charge=ch_1&amount=1&currency=eur", 403, contracts.StatusPolicyDenied)
+	try("payout", "POST", "stripe-api/v1/payouts", "amount=1", 403, contracts.StatusPolicyDenied)
+	const small = "charge=ch_9&amount=1"
 	try("refund for another account", "POST", "stripe-api/v1/refunds", small, 400, contracts.StatusInvalidArguments, "Stripe-Account", "acct_1")
 	try("refund in another context", "POST", "stripe-api/v1/refunds", small, 400, contracts.StatusInvalidArguments, "Stripe-Context", "acct_1")
 	try("invoices of another account", "GET", "stripe-api/v1/invoices", "", 400, contracts.StatusInvalidArguments, "Stripe-Account", "acct_1")
 	try("search", "GET", "stripe-api/v1/invoices/search?query=x", "", 403, contracts.StatusPolicyDenied)
-	try("payout by another path", "POST", "stripe-api/v1/refunds/%2E%2E%2Fpayouts", "amount=1&currency=usd", 403, contracts.StatusPolicyDenied)
-	try("charge", "POST", "stripe-api/v1/charges", "amount=1&currency=usd", 403, contracts.StatusPolicyDenied)
+	try("payout by another path", "POST", "stripe-api/v1/refunds/%2E%2E%2Fpayouts", "amount=1", 403, contracts.StatusPolicyDenied)
+	try("charge", "POST", "stripe-api/v1/charges", "amount=1", 403, contracts.StatusPolicyDenied)
 	p.want("sent", len(take()), 0)
+	try("refund with a currency", "POST", "stripe-api/v1/refunds", "charge=ch_8&amount=1&currency=USD", 400, "")
+	p.want("sent", len(take()), 1)
 	try("as Stripe's own library", "POST", "stripe-api/v1/refunds", small, 200, "", "Stripe-Version", "2026-06-24", "X-Stripe-Client-User-Agent", "{}", "Idempotency-Key", "x")
 	p.want("sent", len(take()), 1)
-	const medium = "charge=ch_2&amount=5001&currency=usd"
+	const medium = "charge=ch_2&amount=5001"
 	try("medium refund", "POST", "stripe-api/v1/refunds", medium, 403, contracts.StatusPendingApproval)
 	p.want("sent before the approval", len(take()), 0)
 	p.decide(c, `"charge":"ch_2"`, true)

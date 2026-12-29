@@ -1,5 +1,15 @@
 # Invoice lookups and small refunds. Name your connectors "stripe" (hosted MCP) and
-# "stripe-api" (REST, needed for refunds).
+# "stripe-api" (REST). Refunds work through both and share one daily limit.
+#
+# Amounts count as USD. Stripe refunds in the currency of the payment and does not let the
+# request name it, so for an account with payments in several currencies the limits are only
+# approximate, until ZTG looks the currency up.
+#
+# Do not ask for approval twice. Stripe has approval rules of its own for the keys of agents,
+# and one for refunds is on by default. With it, a refund that ZTG has sent waits at Stripe. ZTG
+# cannot tell how that ends, so the call stays in doubt until an operator settles it. Switch
+# Stripe's rule for refunds off, at https://dashboard.stripe.com/settings/approvals/rules, for
+# the key that ZTG uses.
 version: 1
 name: stripe-safe
 connector: stripe-api
@@ -8,7 +18,7 @@ rules:
     category: access_surface
     effect: ALLOW
     connector: stripe
-    tools: [search_stripe_documentation, stripe_implementation_planner, stripe_api_search, stripe_api_details, get_stripe_account_info]
+    tools: [stripe_search, search_stripe_documentation, stripe_implementation_planner, stripe_api_search, stripe_api_details, get_stripe_account_info]
   - id: broad-reads
     category: hitl_escalation
     effect: REQUIRE_APPROVAL
@@ -19,8 +29,8 @@ rules:
     category: access_surface
     effect: DENY
     connector: stripe
-    tools: [stripe_api_write, send_money, transfer_money, convert_currency, setup_recipient, atlas_company_formation, send_stripe_feedback]
-    reason: this can move money or change anything in the account; use create_refund on stripe-api for refunds
+    tools: [send_money, transfer_money, convert_currency, setup_recipient, atlas_company_formation, send_stripe_feedback]
+    reason: this can move money or change anything in the account
   - id: no-payouts-or-links
     category: access_surface
     effect: DENY
@@ -30,6 +40,8 @@ rules:
     category: access_surface
     effect: ALLOW
     tools: [list_invoices, get_invoice, list_refunds, get_refund]
+
+  # Refunds over REST.
   - id: refunds
     category: access_surface
     effect: ALLOW
@@ -40,12 +52,18 @@ rules:
     tools: [create_refund]
     when: '!args.all(k, k in ["charge", "payment_intent", "amount", "currency", "reason", "metadata", "Stripe-Version"])'
     reason: only charge, payment_intent, amount, currency, reason and metadata are allowed, and the header Stripe-Version
+  - id: refund-amount
+    category: parameter_guard
+    effect: DENY
+    tools: [create_refund]
+    when: '!has(call.amount_cents) || call.amount_cents <= 0'
+    reason: amount must be a whole number of cents above zero; without one, Stripe would refund the whole payment
   - id: refund-currency
     category: parameter_guard
     effect: DENY
     tools: [create_refund]
-    when: call.currency != "USD"
-    reason: only USD refunds are allowed
+    when: 'has(args.currency) && !args.currency.matches("^(?i:usd)$")'
+    reason: only USD refunds are allowed; leave the currency out, because Stripe takes the payment's own
   - id: refund-maximum
     category: parameter_guard
     effect: DENY
@@ -64,9 +82,78 @@ rules:
     tools: [create_refund]
     when: tainted
     reason: the agent recently read untrusted content
+
+  # The same over MCP, where stripe_api_write could do anything.
+  - id: mcp-refunds
+    category: access_surface
+    effect: ALLOW
+    connector: stripe
+    tools: [stripe_api_write]
+  - id: mcp-only-refunds
+    category: access_surface
+    effect: DENY
+    connector: stripe
+    tools: [stripe_api_write]
+    when: '!has(args.stripe_api_operation_id) || args.stripe_api_operation_id != "PostRefunds"'
+    reason: the only write allowed is a refund, with stripe_api_operation_id "PostRefunds"
+  # shortcut: a refund that Stripe holds for its own approval cannot be confirmed through ZTG,
+  # because nobody has seen yet whether Stripe also makes it by itself. Look at this again after
+  # a test with an agent key.
+  - id: mcp-refund-confirmation
+    category: parameter_guard
+    effect: DENY
+    connector: stripe
+    tools: [stripe_api_write]
+    when: has(args.human_confirmation)
+    reason: Stripe holds this refund for its own approval, and it may still go through; do not send it again, and tell an operator
+  - id: mcp-refund-fields
+    category: parameter_guard
+    effect: DENY
+    connector: stripe
+    tools: [stripe_api_write]
+    when: >-
+      !args.all(k, k in ["stripe_api_operation_id", "parameters", "human_confirmation"]) || !has(args.parameters) ||
+      !args.parameters.all(k, k in ["charge", "payment_intent", "amount", "currency", "reason", "metadata"])
+    reason: only charge, payment_intent, amount, currency, reason and metadata are allowed, inside parameters
+  - id: mcp-refund-amount
+    category: parameter_guard
+    effect: DENY
+    connector: stripe
+    tools: [stripe_api_write]
+    when: '!has(call.amount_cents) || call.amount_cents <= 0'
+    reason: parameters.amount must be a whole number of cents above zero; without one, Stripe would refund the whole payment
+  - id: mcp-refund-currency
+    category: parameter_guard
+    effect: DENY
+    connector: stripe
+    tools: [stripe_api_write]
+    when: 'has(args.parameters.currency) && !args.parameters.currency.matches("^(?i:usd)$")'
+    reason: only USD refunds are allowed; leave the currency out, because Stripe takes the payment's own
+  - id: mcp-refund-maximum
+    category: parameter_guard
+    effect: DENY
+    connector: stripe
+    tools: [stripe_api_write]
+    when: call.amount_cents > 50000
+    reason: refunds above 500 USD are blocked
+  - id: mcp-refund-approval
+    category: hitl_escalation
+    effect: REQUIRE_APPROVAL
+    connector: stripe
+    tools: [stripe_api_write]
+    when: call.amount_cents > 5000
+    reason: refunds above 50 USD need approval
+  - id: mcp-refund-tainted
+    category: context_taint
+    effect: REQUIRE_APPROVAL
+    connector: stripe
+    tools: [stripe_api_write]
+    when: tainted
+    reason: the agent recently read untrusted content
 quotas:
   - id: daily-refunds
-    tools: [create_refund]
+    all_connectors: true
+    tools: [create_refund, stripe_api_write]
     window: 24h
     max_cents: 100000
     currency: USD

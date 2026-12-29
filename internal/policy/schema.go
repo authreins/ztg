@@ -58,10 +58,12 @@ type RuleSpec struct {
 type QuotaSpec struct {
 	ID        string `yaml:"id"`
 	MatchSpec `yaml:",inline"`
-	Window    time.Duration `yaml:"window"`
-	MaxCalls  *wholeNumber  `yaml:"max_calls"`
-	MaxCents  *wholeNumber  `yaml:"max_cents"`
-	Currency  string        `yaml:"currency"`
+	// AllConnectors makes one cap out of the calls on every connector, instead of the pack's.
+	AllConnectors bool          `yaml:"all_connectors"`
+	Window        time.Duration `yaml:"window"`
+	MaxCalls      *wholeNumber  `yaml:"max_calls"`
+	MaxCents      *wholeNumber  `yaml:"max_cents"`
+	Currency      string        `yaml:"currency"`
 }
 
 // wholeNumber rejects anything not written as an integer. The YAML library would
@@ -104,6 +106,9 @@ func ParsePack(data []byte) (*Document, error) {
 		}
 	}
 	for i := range d.Quotas {
+		if d.Quotas[i].AllConnectors {
+			continue
+		}
 		if err := setConnector(d.Quotas[i].ID, &d.Quotas[i].MatchSpec); err != nil {
 			return nil, err
 		}
@@ -269,6 +274,8 @@ func (q QuotaSpec) check() error {
 		return errors.New("max_cents needs a three-letter currency")
 	case q.MaxCents == nil && q.Currency != "":
 		return errors.New("currency needs max_cents")
+	case q.AllConnectors && q.Connector != "":
+		return errors.New("a quota has either all_connectors or a connector")
 	}
 	return q.MatchSpec.check()
 }

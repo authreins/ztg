@@ -78,6 +78,8 @@ type Operation struct {
 	Symbol        *FieldSpec  `yaml:"symbol"`
 	OrderType     *FieldSpec  `yaml:"order_type"`
 	CountryPrefix *FieldSpec  `yaml:"country_prefix"`
+	// Answer is for writes whose answers need a closer look.
+	Answer *AnswerSpec `yaml:"answer"`
 
 	route []segment // of an OpenAPI tool
 }
@@ -100,6 +102,50 @@ type AmountSpec struct {
 	Product []string `yaml:"product"`
 	// OnlyIf leaves the amount out unless every argument here has the given value.
 	OnlyIf map[string]string `yaml:"only_if"`
+}
+
+// AnswerSpec says what a vendor's answer to a write proves, for vendors whose usual signs of
+// success and failure are not enough. Fields work as in FieldSpec. A nil one changes nothing.
+type AnswerSpec struct {
+	// Done has the values that every successful answer has. One without them, such as "a person
+	// must confirm this first", leaves the call in doubt.
+	Done map[string]string `yaml:"done"`
+	// Held has values of a REST API's errors that do not rule out that the call still happens.
+	// One of them is enough to leave the call in doubt.
+	Held map[string]string `yaml:"held"`
+	// Refused is for the text of a failed MCP tool. If it matches, nothing has happened.
+	Refused *pattern `yaml:"refused"`
+}
+
+// Confirms reports whether an answer without an error proves that the call happened.
+func (a *AnswerSpec) Confirms(answer map[string]any) bool {
+	if a == nil {
+		return true
+	}
+	for field, want := range a.Done {
+		if argument(answer, field) != want {
+			return false
+		}
+	}
+	return true
+}
+
+// Holds reports whether the call may still happen although the vendor answered with an error.
+func (a *AnswerSpec) Holds(answer map[string]any) bool {
+	if a == nil {
+		return false
+	}
+	for field, value := range a.Held {
+		if argument(answer, field) == value {
+			return true
+		}
+	}
+	return false
+}
+
+// Refuses reports whether the text of a failed tool proves that nothing has happened.
+func (a *AnswerSpec) Refuses(text string) bool {
+	return a != nil && a.Refused != nil && a.Refused.re.MatchString(text)
 }
 
 type pattern struct{ re *regexp.Regexp }
@@ -242,8 +288,21 @@ func (op *Operation) check(kind contracts.ConnectorKind) error {
 		return errors.New("amount needs either minor_units or product")
 	}
 	var fields []string
+	if a := op.Answer; a != nil {
+		switch {
+		case op.ActionClass != ActionWrite:
+			return errors.New("answer is only for a write")
+		case len(a.Held) > 0 && kind != contracts.ConnectorOpenAPI:
+			return errors.New("held is only for openapi")
+		case a.Refused != nil && kind != contracts.ConnectorMCP:
+			return errors.New("refused is only for mcp")
+		case len(a.Done)+len(a.Held) == 0 && a.Refused == nil:
+			return errors.New("answer needs done, held or refused")
+		}
+		fields = slices.AppendSeq(slices.Collect(maps.Keys(a.Done)), maps.Keys(a.Held))
+	}
 	if a := op.Amount; a != nil {
-		fields = append(slices.Collect(maps.Keys(a.OnlyIf)), a.Product...)
+		fields = append(slices.AppendSeq(fields, maps.Keys(a.OnlyIf)), a.Product...)
 		if a.MinorUnits != "" {
 			fields = append(fields, a.MinorUnits)
 		}

@@ -17,13 +17,19 @@ operations:
   - {tool: get_invoice, method: GET, path: "/v1/invoices/{invoice}", params: {invoice: "in_[A-Za-z0-9_]{1,250}"}, action_class: read}
   - {tool: list_refunds, method: GET, path: /v1/refunds, action_class: read}
   - {tool: get_refund, method: GET, path: "/v1/refunds/{refund}", params: {refund: "(re|pyr)_[A-Za-z0-9_]{1,250}"}, action_class: read}
-  # Stripe lets a refund leave out its amount and currency. The size is then unknown, so
-  # both count as missing.
+  # Without an amount, Stripe refunds the whole payment. The size is then unknown, so the amount
+  # counts as missing. An error "approval_required" means that Stripe itself waits for a person,
+  # and may still make the refund afterwards.
+  #
+  # shortcut: a refund is in the currency of its payment, which Stripe does not let the request
+  # name. It counts as USD, so the limits are only approximate for payments in other currencies.
+  # Look the payment up first when someone needs exact ones.
   - tool: create_refund
     method: POST
     path: /v1/refunds
     action_class: write
     amount: {minor_units: amount}
-    currency: {field: currency}
+    currency: {value: USD}
+    answer: {done: {object: refund}, held: {error.code: approval_required, error.type: approval_required}}
   - {tool: create_payment_link, method: POST, path: /v1/payment_links, action_class: write}
   - {tool: create_payout, method: POST, path: /v1/payouts, action_class: write, amount: {minor_units: amount}, currency: {field: currency}}
