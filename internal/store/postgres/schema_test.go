@@ -2,6 +2,8 @@ package postgres
 
 import (
 	"errors"
+	"io/fs"
+	"path"
 	"slices"
 	"strings"
 	"testing"
@@ -162,12 +164,14 @@ func TestSchemaRefusesBadRows(t *testing.T) {
 	admin := connectAs(t, testURL)
 	const (
 		agent     = `INSERT INTO agents (tenant_id, id, slug, name, caller_mode, max_token_ttl) VALUES ($1, gen_random_uuid(), 's' || substr(md5(random()::text), 1, 8), 'n', 'autonomous', $2)`
-		connector = `INSERT INTO connectors (tenant_id, id, slug, kind, profile, base_url, secret_provider, secret_ref, aws_role_arn) VALUES ($1, gen_random_uuid(), 's' || substr(md5(random()::text), 1, 8), 'mcp', 'stripe', $2, $3, $4, $5)`
+		connector = `INSERT INTO connectors (tenant_id, id, slug, kind, profile, base_url, secret_provider, secret_ref, secret_settings) VALUES ($1, gen_random_uuid(), 's' || substr(md5(random()::text), 1, 8), 'mcp', 'stripe', $2, $3, $4, $5)`
 		arn       = "arn:aws:secretsmanager:us-east-1:123456789012:secret:stripe/live-AbCdEf"
 		role      = "arn:aws:iam::123456789012:role/ztg"
 		site      = "https://mcp.stripe.com"
 	)
 	key := "sk_" + "live_4eC39HqLyjWDarjtT1zdp7dc"
+	settings := func(role string) map[string]string { return map[string]string{"role_arn": role} }
+	none := map[string]string{}
 	tests := []struct {
 		name, sql string
 		args      []any
@@ -177,21 +181,25 @@ func TestSchemaRefusesBadRows(t *testing.T) {
 		{"longest token TTL", agent, []any{a, 7776000}, ""},
 		{"token TTL too short", agent, []any{a, 899}, checkFailed},
 		{"token TTL too long", agent, []any{a, 7776001}, checkFailed},
-		{"AWS secret", connector, []any{a, site, "aws_secrets_manager", arn, role}, ""},
-		{"AWS secret without a role", connector, []any{a, site, "aws_secrets_manager", arn, nil}, checkFailed},
-		{"AWS secret without an ARN", connector, []any{a, site, "aws_secrets_manager", nil, role}, checkFailed},
-		{"API key instead of an ARN", connector, []any{a, site, "aws_secrets_manager", key, role}, checkFailed},
-		{"API key instead of a role", connector, []any{a, site, "aws_secrets_manager", arn, key}, checkFailed},
-		{"env variable", connector, []any{a, site, "local_env", "ZTG_SECRET_STRIPE", nil}, ""},
-		{"env variable that is ZTG's own", connector, []any{a, site, "local_env", "ZTG_MASTER_KEY", nil}, checkFailed},
-		{"env variable missing", connector, []any{a, site, "local_env", nil, nil}, checkFailed},
-		{"API key instead of a variable", connector, []any{a, site, "local_env", key, nil}, checkFailed},
-		{"sandbox", connector, []any{a, site, "mock_sandbox", nil, nil}, ""},
-		{"sandbox with an API key", connector, []any{a, site, "mock_sandbox", key, nil}, checkFailed},
-		{"URL with a path", connector, []any{a, site + "/v2/mcp", "mock_sandbox", nil, nil}, ""},
-		{"URL with a password", connector, []any{a, "https://user:" + key + "@example.com", "mock_sandbox", nil, nil}, checkFailed},
-		{"URL with a query", connector, []any{a, site + "/?api_key=" + key, "mock_sandbox", nil, nil}, checkFailed},
-		{"URL that is not HTTP", connector, []any{a, "file:///etc/passwd", "mock_sandbox", nil, nil}, checkFailed},
+		{"AWS secret", connector, []any{a, site, "aws_secrets_manager", arn, settings(role)}, ""},
+		{"AWS secret without a role", connector, []any{a, site, "aws_secrets_manager", arn, none}, checkFailed},
+		{"AWS secret without an ARN", connector, []any{a, site, "aws_secrets_manager", nil, settings(role)}, checkFailed},
+		{"API key instead of an ARN", connector, []any{a, site, "aws_secrets_manager", key, settings(role)}, checkFailed},
+		{"API key instead of a role", connector, []any{a, site, "aws_secrets_manager", arn, settings(key)}, checkFailed},
+		{"AWS secret with another setting", connector, []any{a, site, "aws_secrets_manager", arn, map[string]string{"role_arn": role, "key": key}}, checkFailed},
+		{"AWS secret with a list as the role", connector, []any{a, site, "aws_secrets_manager", arn, map[string][]string{"role_arn": {role}}}, checkFailed},
+		{"env variable with a setting", connector, []any{a, site, "local_env", "ZTG_SECRET_STRIPE", settings(role)}, checkFailed},
+		{"sandbox with a setting", connector, []any{a, site, "mock_sandbox", nil, settings(key)}, checkFailed},
+		{"env variable", connector, []any{a, site, "local_env", "ZTG_SECRET_STRIPE", none}, ""},
+		{"env variable that is ZTG's own", connector, []any{a, site, "local_env", "ZTG_MASTER_KEY", none}, checkFailed},
+		{"env variable missing", connector, []any{a, site, "local_env", nil, none}, checkFailed},
+		{"API key instead of a variable", connector, []any{a, site, "local_env", key, none}, checkFailed},
+		{"sandbox", connector, []any{a, site, "mock_sandbox", nil, none}, ""},
+		{"sandbox with an API key", connector, []any{a, site, "mock_sandbox", key, none}, checkFailed},
+		{"URL with a path", connector, []any{a, site + "/v2/mcp", "mock_sandbox", nil, none}, ""},
+		{"URL with a password", connector, []any{a, "https://user:" + key + "@example.com", "mock_sandbox", nil, none}, checkFailed},
+		{"URL with a query", connector, []any{a, site + "/?api_key=" + key, "mock_sandbox", nil, none}, checkFailed},
+		{"URL that is not HTTP", connector, []any{a, "file:///etc/passwd", "mock_sandbox", nil, none}, checkFailed},
 		{
 			"revocation of another tenant's agent",
 			`WITH x AS (INSERT INTO agents (tenant_id, id, slug, name, caller_mode) VALUES ($1, '0190a000-0000-7000-8000-0000000000aa', 'x', 'x', 'autonomous'))
@@ -210,6 +218,40 @@ func TestSchemaRefusesBadRows(t *testing.T) {
 				t.Errorf("refused: %v", err)
 			}
 		})
+	}
+}
+
+// TestMigrateKeepsRoles has a connector from before a secret had settings.
+func TestMigrateKeepsRoles(t *testing.T) {
+	dbURL := extraDatabase(t)
+	old := fstest.MapFS{}
+	names, err := fs.Glob(migrationFiles, "migrations/*.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range names {
+		if data, err := migrationFiles.ReadFile(name); err != nil {
+			t.Fatal(err)
+		} else if name < "migrations/0009" {
+			old[path.Base(name)] = &fstest.MapFile{Data: data}
+		}
+	}
+	if err := migrate(t.Context(), dbURL, old, passwords, now); err != nil {
+		t.Fatal(err)
+	}
+	conn := connectAs(t, dbURL)
+	if _, err := conn.Exec(t.Context(), `WITH t AS (INSERT INTO tenants (id, slug, name) VALUES (gen_random_uuid(), 'old', 'old') RETURNING id)
+		INSERT INTO connectors (tenant_id, id, slug, kind, base_url, secret_provider, secret_ref, aws_role_arn)
+		SELECT id, gen_random_uuid(), 'aws', 'mcp', 'https://a.example', 'aws_secrets_manager', 'arn:aws:secretsmanager:us-east-1:123456789012:secret:a-AbCdEf', 'arn:aws:iam::123456789012:role/ztg' FROM t
+		UNION ALL SELECT id, gen_random_uuid(), 'env', 'mcp', 'https://a.example', 'local_env', 'ZTG_SECRET_A', NULL FROM t`); err != nil {
+		t.Fatal(err)
+	}
+	if err := Migrate(t.Context(), dbURL, passwords, now); err != nil {
+		t.Fatal(err)
+	}
+	got := queryStrings(t, conn, "SELECT slug || ' ' || secret_settings FROM connectors ORDER BY slug")
+	if want := []string{`aws {"role_arn": "arn:aws:iam::123456789012:role/ztg"}`, "env {}"}; !slices.Equal(got, want) {
+		t.Errorf("connectors = %q, want %q", got, want)
 	}
 }
 

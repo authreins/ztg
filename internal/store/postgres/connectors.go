@@ -73,7 +73,7 @@ func listConnectors(ctx context.Context, id contracts.TenantID, q *sqlcgen.Queri
 	for i, r := range rows {
 		c := Connector{
 			Slug: r.Slug, BaseURL: r.BaseUrl, Profile: value(r.Profile), CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
-			Secret: contracts.SecretRef{Name: value(r.SecretRef), RoleARN: value(r.AwsRoleArn)},
+			Secret: contracts.SecretRef{Name: value(r.SecretRef), Settings: r.SecretSettings},
 		}
 		if err := errors.Join(
 			c.Kind.UnmarshalText([]byte(r.Kind)), c.Secret.Provider.UnmarshalText([]byte(r.SecretProvider)), json.Unmarshal(r.LockfileJson, &c.Lockfile),
@@ -83,6 +83,14 @@ func listConnectors(ctx context.Context, id contracts.TenantID, q *sqlcgen.Queri
 		all[i] = c
 	}
 	return all, nil
+}
+
+// settings is never nil, which would be saved as null.
+func settings(ref contracts.SecretRef) map[string]string {
+	if ref.Settings == nil {
+		return map[string]string{}
+	}
+	return ref.Settings
 }
 
 // CreateConnector adds a connector whose tools are not listed yet.
@@ -95,7 +103,7 @@ func (s *Store) CreateConnector(ctx context.Context, c Connector) error {
 	err := s.InTenant(ctx, func(id contracts.TenantID, q *sqlcgen.Queries) error {
 		return q.InsertConnector(ctx, sqlcgen.InsertConnectorParams{
 			TenantID: id, Slug: c.Slug, Kind: string(kind), BaseUrl: c.BaseURL, Profile: optional(c.Profile),
-			SecretProvider: string(provider), SecretRef: optional(c.Secret.Name), AwsRoleArn: optional(c.Secret.RoleARN),
+			SecretProvider: string(provider), SecretRef: optional(c.Secret.Name), SecretSettings: settings(c.Secret),
 		})
 	})
 	if violates(err, "connectors_tenant_id_slug_key") {
@@ -114,7 +122,7 @@ func (s *Store) UpdateConnector(ctx context.Context, c Connector) error {
 	return s.InTenant(ctx, func(id contracts.TenantID, q *sqlcgen.Queries) error {
 		n, err := q.UpdateConnector(ctx, sqlcgen.UpdateConnectorParams{
 			TenantID: id, Slug: c.Slug, BaseUrl: c.BaseURL, Profile: optional(c.Profile),
-			SecretProvider: string(provider), SecretRef: optional(c.Secret.Name), AwsRoleArn: optional(c.Secret.RoleARN),
+			SecretProvider: string(provider), SecretRef: optional(c.Secret.Name), SecretSettings: settings(c.Secret),
 		})
 		return changed(n, err)
 	})
@@ -157,7 +165,7 @@ func (s *Store) ChangeLockfile(ctx context.Context, slug, baseURL string, change
 	})
 }
 
-// ExternalID is what the tenant's AWS roles must ask for, so that no other tenant can use them.
+// ExternalID is what the tenant's vaults must ask for, so that no other tenant can use them.
 func (s *Store) ExternalID(ctx context.Context) (external string, err error) {
 	err = s.InTenant(ctx, func(id contracts.TenantID, q *sqlcgen.Queries) error {
 		external, err = q.GetExternalID(ctx, id)
@@ -266,9 +274,7 @@ func draftConnectors(ctx context.Context, id contracts.TenantID, q *sqlcgen.Quer
 	var all []contracts.Connector
 	for _, c := range saved {
 		out := contracts.Connector{Slug: c.Slug, Kind: c.Kind, BaseURL: c.BaseURL, Secret: c.Secret, Tools: c.Lockfile.Approvals()}
-		if c.Secret.Provider == contracts.SecretAWS {
-			out.Secret.ExternalID = external
-		}
+		out.Secret.ExternalID = external
 		if c.Profile != "" {
 			if out.Profile = cmp.Or(sources[c.Profile], string(builtin[c.Profile])); out.Profile == "" {
 				return nil, fmt.Errorf("%w: connector %s: there is no profile %s", ErrBadDraft, c.Slug, c.Profile)

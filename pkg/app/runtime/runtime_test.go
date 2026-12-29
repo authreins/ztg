@@ -917,7 +917,7 @@ func TestLoginsAreForgotten(t *testing.T) {
 	resolve := func(when string, want int) {
 		t.Helper()
 		if _, err := s.secrets.Resolve(t.Context(), c.id, contracts.SecretRef{
-			Provider: contracts.SecretAWS, Name: "arn:aws:secretsmanager:us-east-1:123456789012:secret:shop-AbCdEf", RoleARN: "arn:aws:iam::123456789012:role/ztg", ExternalID: "x",
+			Provider: contracts.SecretAWS, Name: "arn:aws:secretsmanager:us-east-1:123456789012:secret:shop-AbCdEf", Settings: map[string]string{"role_arn": "arn:aws:iam::123456789012:role/ztg"}, ExternalID: "x",
 		}); err != nil {
 			t.Fatal(err)
 		}

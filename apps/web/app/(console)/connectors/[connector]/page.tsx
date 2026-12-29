@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { DraftNotice } from "@/components/draft-notice";
 import { Card, Facts, Letter, PageHead, Tabs } from "@/components/ui";
-import { keyPlace } from "@/lib/connectors";
+import { keyPlace } from "@/lib/vaults";
 import { can, load, requireUser, slug } from "@/lib/session";
 import type { ConnectorDetail, Connectors, Profile } from "@/lib/types";
 import { ConnectorForm } from "../form";
@@ -18,7 +18,7 @@ export default async function ConnectorPage({ params, searchParams }: Props) {
   const user = await requireUser();
   const name = slug((await params).connector);
   const settings = (await searchParams).view === "settings";
-  const [connector, { aws_external_id }, { profiles }] = await Promise.all([load<ConnectorDetail>(`connectors/${name}`), load<Connectors>("connectors"), load<{ profiles: Profile[] }>("profiles")]);
+  const [connector, { external_id }, { profiles }] = await Promise.all([load<ConnectorDetail>(`connectors/${name}`), load<Connectors>("connectors"), load<{ profiles: Profile[] }>("profiles")]);
   const admin = can(user, "admin");
   const here = `/connectors/${connector.slug}`;
   return (
@@ -48,7 +48,7 @@ export default async function ConnectorPage({ params, searchParams }: Props) {
           </Card>
           {admin && (
             <>
-              <ConnectorForm connector={connector} taken={[]} profiles={profiles.filter((p) => p.kind === connector.kind).map((p) => p.name)} externalID={aws_external_id} />
+              <ConnectorForm connector={connector} taken={[]} profiles={profiles.filter((p) => p.kind === connector.kind).map((p) => p.name)} externalID={external_id} />
               <Card title="Delete it" hint="Agents lose its tools when you publish the policy next." action={<DeleteConnector name={connector.slug} />} />
             </>
           )}

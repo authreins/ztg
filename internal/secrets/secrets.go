@@ -19,19 +19,40 @@ const SandboxKey = "ztg-sandbox-key"
 
 var envPattern = regexp.MustCompile(`^ZTG_SECRET_[A-Z0-9_]+$`)
 
-// Router sends each lookup to its provider's resolver. A provider that is not in the map
-// is switched off.
-type Router map[contracts.SecretProvider]ext.SecretResolver
+// Provider reads secrets from one kind of place. The package comment says how to add one.
+type Provider interface {
+	ext.SecretResolver
+	// Check says what is wrong with a pointer to a secret before it is saved, or returns nil.
+	// It never repeats what was entered, because people paste the key itself.
+	Check(ref contracts.SecretRef) error
+	// Evict forgets the logins that a tenant's secrets were read with.
+	Evict(tenant contracts.TenantID)
+}
+
+// Router sends each lookup to its provider. One that is not in the map is switched off.
+type Router map[contracts.SecretProvider]Provider
+
+// Check says what is wrong with a pointer to a secret, or returns nil.
+func (r Router) Check(ref contracts.SecretRef) error {
+	if ref.Provider == 0 {
+		return errors.New("choose where the secret is")
+	}
+	p := r[ref.Provider]
+	if p == nil {
+		return errors.New("this gateway cannot read secrets from there")
+	}
+	return p.Check(ref)
+}
 
 func (r Router) Resolve(ctx context.Context, tenant contracts.TenantID, ref contracts.SecretRef) ([]byte, error) {
 	if tenant.IsZero() {
 		return nil, errors.New("a secret lookup needs a tenant")
 	}
-	resolver := r[ref.Provider]
-	if resolver == nil {
+	p := r[ref.Provider]
+	if p == nil {
 		return nil, fmt.Errorf("secret provider %d is not enabled", ref.Provider)
 	}
-	secret, err := resolver.Resolve(ctx, tenant, ref)
+	secret, err := p.Resolve(ctx, tenant, ref)
 	if err != nil {
 		return nil, err
 	}
@@ -61,8 +82,8 @@ func NewRouter(ctx context.Context, singleTenant bool) (Router, error) {
 // Evict forgets the logins that a tenant's secrets were read with. Call it when one of its
 // connectors changes or is deleted, and on a kill-switch.
 func (r Router) Evict(tenant contracts.TenantID) {
-	if a, ok := r[contracts.SecretAWS].(*AWS); ok {
-		a.Evict(tenant)
+	for _, p := range r {
+		p.Evict(tenant)
 	}
 }
 
@@ -71,10 +92,18 @@ func (r Router) Evict(tenant contracts.TenantID) {
 // master key or database password.
 type LocalEnv struct{}
 
-func (LocalEnv) Resolve(_ context.Context, _ contracts.TenantID, ref contracts.SecretRef) ([]byte, error) {
-	// The name is left out of the message in case someone pasted a key there.
+func (LocalEnv) Check(ref contracts.SecretRef) error {
 	if !envPattern.MatchString(ref.Name) {
-		return nil, errors.New("the variable name must start with ZTG_SECRET_ and use only capitals, digits and underscores")
+		return errors.New("the secret must be the name of an environment variable that starts with ZTG_SECRET_, never the key itself")
+	}
+	return checkSettings(ref)
+}
+
+func (LocalEnv) Evict(contracts.TenantID) {}
+
+func (l LocalEnv) Resolve(_ context.Context, _ contracts.TenantID, ref contracts.SecretRef) ([]byte, error) {
+	if err := l.Check(ref); err != nil {
+		return nil, err
 	}
 	v, ok := os.LookupEnv(ref.Name)
 	if !ok {
@@ -86,6 +115,18 @@ func (LocalEnv) Resolve(_ context.Context, _ contracts.TenantID, ref contracts.S
 // Sandbox serves the mock upstream, so ZTG can be tried without any real key.
 type Sandbox struct{}
 
-func (Sandbox) Resolve(context.Context, contracts.TenantID, contracts.SecretRef) ([]byte, error) {
+func (Sandbox) Check(ref contracts.SecretRef) error {
+	if ref.Name != "" {
+		return errors.New("the sandbox has a key of its own, so do not enter one")
+	}
+	return checkSettings(ref)
+}
+
+func (Sandbox) Evict(contracts.TenantID) {}
+
+func (s Sandbox) Resolve(_ context.Context, _ contracts.TenantID, ref contracts.SecretRef) ([]byte, error) {
+	if err := s.Check(ref); err != nil {
+		return nil, err
+	}
 	return []byte(SandboxKey), nil
 }

@@ -4,7 +4,7 @@ import { LinkButton } from "@/components/button";
 import { DraftNotice } from "@/components/draft-notice";
 import { Icon, type IconName } from "@/components/icon";
 import { Empty, Letter, PageHead } from "@/components/ui";
-import { keyPlace } from "@/lib/connectors";
+import { keyPlace } from "@/lib/vaults";
 import { can, load, requireUser } from "@/lib/session";
 import type { Connectors } from "@/lib/types";
 import { Status, toReview } from "./status";

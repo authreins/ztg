@@ -7,7 +7,7 @@ import { Refresh } from "@/components/refresh";
 import { Time } from "@/components/time";
 import { parts, Surface } from "@/components/surface";
 import { Card, Note, Pill, Problem } from "@/components/ui";
-import { keyPlace } from "@/lib/connectors";
+import { keyPlace } from "@/lib/vaults";
 import type { Policy } from "@/lib/types";
 import { useSend } from "@/lib/use-send";
 

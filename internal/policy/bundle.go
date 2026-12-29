@@ -52,7 +52,7 @@ func Open(key ed25519.PublicKey, s contracts.SignedBundle) (contracts.PolicyBund
 // policySHA256 hashes everything except the lease times.
 func policySHA256(b contracts.PolicyBundle) (string, error) {
 	b.PolicySHA256, b.IssuedAt, b.LeaseExpiresAt = "", time.Time{}, time.Time{}
-	data, err := json.Marshal(b)
+	data, err := json.Marshal(b, json.Deterministic(true)) // the settings of a secret are a map
 	if err != nil {
 		return "", fmt.Errorf("encode policy bundle: %w", err)
 	}

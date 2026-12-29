@@ -63,6 +63,8 @@ docker compose exec ztg-control /ztg-ctl reset-password you@example.com
 docker compose down -v                                  # delete the database, with the audit log
 ```
 
+The Stripe key does not have to stay in `.env`: [keep it in AWS Secrets Manager](deploy/AWS.md), and ZTG reads it only for the moment of a call.
+
 Keep `.env` safe: it holds the master key. If you lose that, every agent needs a new token, and the audit log can no longer be checked. ZTG listens only on this computer, over plain HTTP. See [deploy/README.md](deploy/README.md) before you change that.
 
 ## Layout

@@ -2,9 +2,13 @@
 #   docker compose up -d --wait
 name: ztg
 
-# The keys of connectors that ZTG reads from .env. Add a line for each further one.
+# How ZTG gets at the keys of connectors: from .env, with a line here for each of them, or from
+# AWS Secrets Manager, for which it needs a login of its own. See ../AWS.md. The login has
+# another name in .env, so that one from your own shell never gets in here by accident.
 x-keys: &keys
   ZTG_SECRET_STRIPE:
+  AWS_ACCESS_KEY_ID: ${ZTG_AWS_ACCESS_KEY_ID:-}
+  AWS_SECRET_ACCESS_KEY: ${ZTG_AWS_SECRET_ACCESS_KEY:-}
 
 x-locked: &locked
   restart: unless-stopped

@@ -6,8 +6,9 @@ import { Button, LinkButton } from "@/components/button";
 import { Choices, Field, Part, Pick, Select } from "@/components/field";
 import { Card, Code, Note, Problem } from "@/components/ui";
 import { send, type ApiError } from "@/lib/api";
-import { presets, wrongPlace } from "@/lib/connectors";
-import type { Connector, Secret } from "@/lib/types";
+import { presets } from "@/lib/connectors";
+import type { Connector } from "@/lib/types";
+import { vaultNames, vaults, type VaultName } from "@/lib/vaults";
 
 type Preset = keyof typeof presets | "other";
 
@@ -15,7 +16,8 @@ type Preset = keyof typeof presets | "other";
 export function ConnectorForm({ connector, taken, profiles, externalID }: { connector?: Connector; taken: string[]; profiles: string[]; externalID: string }) {
   const router = useRouter();
   const [preset, setPreset] = useState<Preset>(connector ? "other" : !taken.includes("stripe") ? "stripe" : !taken.includes("stripe-api") ? "stripe-api" : "other");
-  const [provider, setProvider] = useState<Secret["provider"]>(connector?.secret.provider ?? "aws_secrets_manager");
+  const [provider, setProvider] = useState<VaultName>(connector && connector.secret.provider !== "mock_sandbox" ? connector.secret.provider : "aws_secrets_manager");
+  const vault = vaults[provider];
   const [secret, setSecret] = useState(connector?.secret.name ?? "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ApiError | null>(null);
@@ -25,10 +27,9 @@ export function ConnectorForm({ connector, taken, profiles, externalID }: { conn
     event.preventDefault();
     const form = new FormData(event.currentTarget);
     const text = (name: string) => String(form.get(name) ?? "").trim();
-    const wrong = wrongPlace(provider, secret.trim());
-    if (wrong) {
+    if (!vault.isName.test(secret.trim())) {
       setSecret("");
-      setError({ code: "PASTED_KEY", message: wrong });
+      setError({ code: "PASTED_KEY", message: vault.notName });
       document.getElementById("secret")?.focus();
       return;
     }
@@ -37,7 +38,7 @@ export function ConnectorForm({ connector, taken, profiles, externalID }: { conn
     const fields = {
       base_url: known?.base_url ?? text("base_url"),
       profile: known?.profile ?? text("profile"),
-      secret: { provider, name: secret.trim(), role_arn: provider === "aws_secrets_manager" ? text("role_arn") : "" },
+      secret: { provider, name: secret.trim(), settings: Object.fromEntries(vault.settings.map((s) => [s.key, text(s.key)])) },
     };
     setBusy(true);
     setError(null);
@@ -99,14 +100,13 @@ export function ConnectorForm({ connector, taken, profiles, externalID }: { conn
       )}
       <Part title="Key" text="ZTG stores only where the key is, never the key.">
         <Choices legend="Where is the key?">
-          <Pick name="provider" label="AWS Secrets Manager" hint="ZTG reads it for each call and forgets it afterwards" checked={provider === "aws_secrets_manager"} onChange={() => setProvider("aws_secrets_manager")} />
-          <Pick name="provider" label="A variable on this server" hint="For trying ZTG out on your own computer" checked={provider === "local_env"} onChange={() => setProvider("local_env")} />
+          {vaultNames.map((v) => (
+            <Pick key={v} name="provider" label={vaults[v].label} hint={vaults[v].hint} checked={provider === v} onChange={() => setProvider(v)} />
+          ))}
         </Choices>
         <Field
           name="secret"
-          label={provider === "local_env" ? "Name of the variable" : "ARN of the secret"}
-          hint={provider === "local_env" ? "Only its name, for example ZTG_SECRET_STRIPE. Never enter the key itself." : "Its value must be the key as plain text, not JSON. Never enter the key itself here."}
-          placeholder={provider === "local_env" ? "ZTG_SECRET_STRIPE" : "arn:aws:secretsmanager:us-east-1:123456789012:secret:stripe-AbCdEf"}
+          {...vault.name}
           aria-invalid={error?.code === "PASTED_KEY"}
           value={secret}
           onChange={(event) => setSecret(event.target.value)}
@@ -114,19 +114,19 @@ export function ConnectorForm({ connector, taken, profiles, externalID }: { conn
           spellCheck={false}
           className="font-mono"
         />
+        {vault.settings.map(({ key, ...field }) => (
+          <Field key={provider + key} name={key} {...field} defaultValue={provider === connector?.secret.provider ? connector.secret.settings?.[key] : undefined} autoComplete="off" spellCheck={false} className="font-mono" />
+        ))}
         {provider === "aws_secrets_manager" && (
-          <>
-            <Field name="role_arn" label="ARN of the role that may read it" placeholder="arn:aws:iam::123456789012:role/ztg-stripe" defaultValue={connector?.secret.role_arn} autoComplete="off" spellCheck={false} className="font-mono" />
-            <details className="rounded-2xl bg-canvas px-4.5 py-3.5">
-              <summary className="cursor-pointer font-medium">How to set up the role in AWS</summary>
-              <div className="mt-3 flex flex-col gap-3 text-muted-foreground">
-                <p>Create a role with this trust policy. The external ID belongs to your gateway, and makes AWS refuse everybody else.</p>
-                <Code>{trustPolicy(externalID)}</Code>
-                <p>Then give the role this permission, for this one secret:</p>
-                <Code>{permission(secret)}</Code>
-              </div>
-            </details>
-          </>
+          <details className="rounded-2xl bg-canvas px-4.5 py-3.5">
+            <summary className="cursor-pointer font-medium">How to set up the role in AWS</summary>
+            <div className="mt-3 flex flex-col gap-3 text-muted-foreground">
+              <p>Create a role with this trust policy. The external ID belongs to your gateway, and makes AWS refuse everybody else.</p>
+              <Code>{trustPolicy(externalID)}</Code>
+              <p>Then give the role this permission, for this one secret:</p>
+              <Code>{permission(secret)}</Code>
+            </div>
+          </details>
         )}
       </Part>
       <Problem error={error} />

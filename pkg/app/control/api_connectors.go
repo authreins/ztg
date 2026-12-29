@@ -11,7 +11,6 @@ import (
 	"github.com/authreins/ztg/internal/httpjson"
 	"github.com/authreins/ztg/internal/policy"
 	"github.com/authreins/ztg/internal/proxy"
-	"github.com/authreins/ztg/internal/secrets"
 	"github.com/authreins/ztg/internal/store/postgres"
 	"github.com/authreins/ztg/pkg/contracts"
 )
@@ -34,13 +33,13 @@ type connectorView struct {
 type secretFields struct {
 	Provider contracts.SecretProvider `json:"provider"`
 	Name     string                   `json:"name,omitempty"`
-	RoleARN  string                   `json:"role_arn,omitempty"`
+	Settings map[string]string        `json:"settings,omitempty"`
 }
 
 func viewConnector(c postgres.Connector) connectorView {
 	v := connectorView{
 		Slug: c.Slug, Kind: c.Kind, BaseURL: c.BaseURL, Profile: c.Profile, Tools: map[policy.ToolState]int{}, CreatedAt: c.CreatedAt, UpdatedAt: c.UpdatedAt,
-		Secret: secretFields{c.Secret.Provider, c.Secret.Name, c.Secret.RoleARN},
+		Secret: secretFields{c.Secret.Provider, c.Secret.Name, c.Secret.Settings},
 	}
 	for _, t := range c.Lockfile.Tools {
 		v.Tools[t.State()]++
@@ -53,7 +52,7 @@ func (a *App) listConnectors(r *request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	// AWS roles must ask for the external ID. It is no secret.
+	// The tenant's vaults must ask for the external ID. It is no secret.
 	external, err := a.store.ExternalID(r.Context())
 	if err != nil {
 		return nil, err
@@ -62,7 +61,7 @@ func (a *App) listConnectors(r *request) (any, error) {
 	for _, c := range all {
 		views = append(views, viewConnector(c))
 	}
-	return map[string]any{"connectors": views, "aws_external_id": external}, nil
+	return map[string]any{"connectors": views, "external_id": external}, nil
 }
 
 func (a *App) showConnector(r *request) (any, error) {
@@ -108,7 +107,7 @@ type connectorFields struct {
 func (a *App) connector(r *request, slug string, kind contracts.ConnectorKind, f connectorFields) (postgres.Connector, error) {
 	c := postgres.Connector{
 		Slug: slug, Kind: kind, BaseURL: strings.TrimSpace(f.BaseURL), Profile: f.Profile,
-		Secret: contracts.SecretRef{Provider: f.Secret.Provider, Name: f.Secret.Name, RoleARN: f.Secret.RoleARN},
+		Secret: contracts.SecretRef{Provider: f.Secret.Provider, Name: f.Secret.Name, Settings: f.Secret.Settings},
 	}
 	if err := checkText("address", c.BaseURL, maxAddress); err != nil {
 		return c, err
@@ -119,11 +118,8 @@ func (a *App) connector(r *request, slug string, kind contracts.ConnectorKind, f
 	if audit.RedactString(c.BaseURL) != c.BaseURL {
 		return c, invalid("The address seems to hold a key. ZTG never stores keys: enter where the key is instead.")
 	}
-	if err := secrets.CheckRef(c.Secret); err != nil {
+	if err := a.secrets.Check(c.Secret); err != nil {
 		return c, invalid("%s.", sentence(err))
-	}
-	if a.secrets[c.Secret.Provider] == nil {
-		return c, invalid("This gateway cannot read secrets from there.")
 	}
 	source, p, err := a.profile(r, c.Profile)
 	switch {
@@ -227,13 +223,11 @@ func (a *App) refreshConnector(r *request) (any, error) {
 }
 
 func (a *App) listTools(r *request, c postgres.Connector) ([]policy.Definition, error) {
-	if c.Secret.Provider == contracts.SecretAWS {
-		external, err := a.store.ExternalID(r.Context())
-		if err != nil {
-			return nil, err
-		}
-		c.Secret.ExternalID = external
+	external, err := a.store.ExternalID(r.Context())
+	if err != nil {
+		return nil, err
 	}
+	c.Secret.ExternalID = external
 	secret, err := a.secrets.Resolve(r.Context(), r.tenant, c.Secret)
 	defer clear(secret)
 	if err != nil {

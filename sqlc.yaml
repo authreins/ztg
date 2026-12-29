@@ -112,8 +112,8 @@ sql:
             go_type: { type: string, pointer: true }
           - column: connectors.secret_ref
             go_type: { type: string, pointer: true }
-          - column: connectors.aws_role_arn
-            go_type: { type: string, pointer: true }
+          - column: connectors.secret_settings
+            go_type: { type: "map[string]string" }
           - column: connectors.lockfile_json
             go_type: { import: encoding/json/jsontext, type: Value }
           - column: connectors.created_at

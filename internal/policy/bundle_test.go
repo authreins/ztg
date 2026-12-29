@@ -183,6 +183,30 @@ func TestHolderConcurrentAccept(t *testing.T) {
 	}
 }
 
+// TestPolicyHashOfSettings has enough settings that a random order would show.
+func TestPolicyHashOfSettings(t *testing.T) {
+	settings := map[string]string{}
+	for _, name := range []string{"address", "role", "path", "field", "namespace", "mount"} {
+		settings[name] = name
+	}
+	b := contracts.PolicyBundle{TenantID: contracts.NewTenantID(), Connectors: []contracts.Connector{{
+		Kind: contracts.ConnectorMCP, Secret: contracts.SecretRef{Provider: contracts.SecretAWS, Settings: settings},
+	}}}
+	first, err := policySHA256(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 20 {
+		if again, err := policySHA256(b); err != nil || again != first {
+			t.Fatalf("the hash changed from %s to %s, %v", first, again, err)
+		}
+	}
+	settings["path"] = "other"
+	if other, _ := policySHA256(b); other == first {
+		t.Error("another setting has the same hash")
+	}
+}
+
 func TestPolicyHashIgnoresLease(t *testing.T) {
 	hash := func(rules string, issued time.Time, lease time.Duration) string {
 		src := setup{packs: []string{pack("p", "stripe", rules)}}.source(t)

@@ -85,7 +85,7 @@ func (c *catalog) offer(ctx context.Context, conn *policy.Connector) (offer, err
 		return offer{}, ctx.Err()
 	}
 	defer func() { <-l.turn }()
-	if l.address == conn.BaseURL && l.secret == conn.Secret && c.now().Before(l.until) {
+	if l.address == conn.BaseURL && l.secret.Equal(conn.Secret) && c.now().Before(l.until) {
 		return l.offer, l.err
 	}
 	l.address, l.secret = conn.BaseURL, conn.Secret

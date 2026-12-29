@@ -232,7 +232,7 @@ func (q *Queries) InsertAgentToken(ctx context.Context, arg InsertAgentTokenPara
 }
 
 const insertConnector = `-- name: InsertConnector :exec
-INSERT INTO connectors (tenant_id, id, slug, kind, base_url, profile, secret_provider, secret_ref, aws_role_arn)
+INSERT INTO connectors (tenant_id, id, slug, kind, base_url, profile, secret_provider, secret_ref, secret_settings)
 VALUES ($1, gen_random_uuid(), $2, $3, $4, $5, $6, $7, $8)
 `
 
@@ -244,7 +244,7 @@ type InsertConnectorParams struct {
 	Profile        *string
 	SecretProvider string
 	SecretRef      *string
-	AwsRoleArn     *string
+	SecretSettings map[string]string
 }
 
 func (q *Queries) InsertConnector(ctx context.Context, arg InsertConnectorParams) error {
@@ -256,7 +256,7 @@ func (q *Queries) InsertConnector(ctx context.Context, arg InsertConnectorParams
 		arg.Profile,
 		arg.SecretProvider,
 		arg.SecretRef,
-		arg.AwsRoleArn,
+		arg.SecretSettings,
 	)
 	return err
 }
@@ -513,7 +513,7 @@ func (q *Queries) ListAuditEvents(ctx context.Context, arg ListAuditEventsParams
 }
 
 const listConnectors = `-- name: ListConnectors :many
-SELECT c.slug, c.kind, c.base_url, c.profile, c.secret_provider, c.secret_ref, c.aws_role_arn, c.lockfile_json, c.created_at, c.updated_at
+SELECT c.slug, c.kind, c.base_url, c.profile, c.secret_provider, c.secret_ref, c.secret_settings, c.lockfile_json, c.created_at, c.updated_at
 FROM connectors c WHERE c.tenant_id = $1 AND (c.slug = $2::text OR $2::text = '') ORDER BY c.slug
 `
 
@@ -529,13 +529,13 @@ type ListConnectorsRow struct {
 	Profile        *string
 	SecretProvider string
 	SecretRef      *string
-	AwsRoleArn     *string
+	SecretSettings map[string]string
 	LockfileJson   jsontext.Value
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
 }
 
-// An empty slug means all of them. The external ID is the tenant's own, for its AWS roles.
+// An empty slug means all of them. The external ID is the tenant's own, for its vaults.
 func (q *Queries) ListConnectors(ctx context.Context, arg ListConnectorsParams) ([]ListConnectorsRow, error) {
 	rows, err := q.db.Query(ctx, listConnectors, arg.TenantID, arg.Slug)
 	if err != nil {
@@ -552,7 +552,7 @@ func (q *Queries) ListConnectors(ctx context.Context, arg ListConnectorsParams) 
 			&i.Profile,
 			&i.SecretProvider,
 			&i.SecretRef,
-			&i.AwsRoleArn,
+			&i.SecretSettings,
 			&i.LockfileJson,
 			&i.CreatedAt,
 			&i.UpdatedAt,
@@ -912,7 +912,7 @@ func (q *Queries) UpdateAgent(ctx context.Context, arg UpdateAgentParams) (contr
 const updateConnector = `-- name: UpdateConnector :execrows
 UPDATE connectors SET lockfile_json = CASE WHEN base_url = $1 THEN lockfile_json ELSE '{}' END,
     base_url = $1, profile = $2, secret_provider = $3,
-    secret_ref = $4, aws_role_arn = $5, updated_at = now()
+    secret_ref = $4, secret_settings = $5, updated_at = now()
 WHERE tenant_id = $6 AND slug = $7
 `
 
@@ -921,7 +921,7 @@ type UpdateConnectorParams struct {
 	Profile        *string
 	SecretProvider string
 	SecretRef      *string
-	AwsRoleArn     *string
+	SecretSettings map[string]string
 	TenantID       contracts.TenantID
 	Slug           string
 }
@@ -933,7 +933,7 @@ func (q *Queries) UpdateConnector(ctx context.Context, arg UpdateConnectorParams
 		arg.Profile,
 		arg.SecretProvider,
 		arg.SecretRef,
-		arg.AwsRoleArn,
+		arg.SecretSettings,
 		arg.TenantID,
 		arg.Slug,
 	)

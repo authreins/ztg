@@ -245,7 +245,11 @@ func TestConnectorsRefuseBadInput(t *testing.T) {
 		return b
 	}
 	secret := func(provider, name, role string) body {
-		return with("secret", body{"provider": provider, "name": name, "role_arn": role})
+		b := body{"provider": provider, "name": name}
+		if role != "" {
+			b["settings"] = body{"role_arn": role}
+		}
+		return with("secret", b)
 	}
 	for name, in := range map[string]body{
 		"slug": with("slug", "Shop"), "no slug": with("slug", ""), "no kind": {"slug": "shop", "base_url": "https://shop.example", "secret": sandbox},
@@ -272,11 +276,11 @@ func TestConnectorsRefuseBadInput(t *testing.T) {
 	c.refused("admin", "PUT", "connectors/other", fields, 404, "NOT_FOUND")
 	c.refused("admin", "PUT", "connectors/shop", with(), 400, "BAD_REQUEST") // slug and kind stay
 	c.refused("admin", "PUT", "connectors/shop", body{"base_url": "http://shop.example", "secret": sandbox}, 422, "INVALID")
-	external := c.ok("GET", "connectors", nil)["aws_external_id"]
+	external := c.ok("GET", "connectors", nil)["external_id"]
 	c.want("the external ID", external, c.query("SELECT aws_external_id::text FROM tenants"))
-	c.want("in the policy", field(c.ok("GET", "policy", nil), "connectors", 0, "draft", "secret"), body{"provider": "aws_secrets_manager", "name": arn, "role_arn": role, "external_id": external})
+	c.want("in the policy", field(c.ok("GET", "policy", nil), "connectors", 0, "draft", "secret"), body{"provider": "aws_secrets_manager", "name": arn, "settings": body{"role_arn": role}, "external_id": external})
 	c.want("for the sandbox", field(c.ok("PUT", "connectors/shop", fields), "secret"), sandbox)
-	c.want("in the policy", field(c.ok("GET", "policy", nil), "connectors", 0, "draft", "secret"), sandbox)
+	c.want("in the policy", field(c.ok("GET", "policy", nil), "connectors", 0, "draft", "secret"), body{"provider": "mock_sandbox", "external_id": external})
 
 	hash := strings.Repeat("0", 64)
 	c.refused("admin", "POST", "connectors/shop/tools", body{}, 422, "INVALID")
@@ -315,6 +319,9 @@ type resolver struct {
 	err    error
 }
 
+func (*resolver) Check(ref contracts.SecretRef) error { return (&secrets.AWS{}).Check(ref) }
+func (*resolver) Evict(contracts.TenantID)            {}
+
 func (r *resolver) Resolve(_ context.Context, _ contracts.TenantID, ref contracts.SecretRef) ([]byte, error) {
 	r.refs = append(r.refs, ref)
 	return r.secret, r.err
@@ -328,7 +335,7 @@ func TestSecretOfAListing(t *testing.T) {
 	r := &resolver{secret: []byte("the-key")}
 	c.api.secrets = secrets.Router{contracts.SecretAWS: r}
 	c.ok("POST", "connectors", body{"slug": "shop", "kind": "mcp", "base_url": url, "secret": body{
-		"provider": "aws_secrets_manager", "name": "arn:aws:secretsmanager:us-east-1:123456789012:secret:shop-AbCdEf", "role_arn": "arn:aws:iam::123456789012:role/ztg",
+		"provider": "aws_secrets_manager", "name": "arn:aws:secretsmanager:us-east-1:123456789012:secret:shop-AbCdEf", "settings": body{"role_arn": "arn:aws:iam::123456789012:role/ztg"},
 	}})
 	c.ok("POST", "connectors/shop/refresh", body{})
 	if string(r.secret) != strings.Repeat("\x00", len("the-key")) {
@@ -386,7 +393,7 @@ func TestLoginsAreForgotten(t *testing.T) {
 	c.api.secrets = secrets.Router{contracts.SecretAWS: secrets.NewAWS(aws.Config{Region: "us-east-1", BaseEndpoint: &fake.URL, Credentials: aws.AnonymousCredentials{}})}
 
 	fields := body{"base_url": up.start(t), "secret": body{
-		"provider": "aws_secrets_manager", "name": "arn:aws:secretsmanager:us-east-1:123456789012:secret:shop-AbCdEf", "role_arn": "arn:aws:iam::123456789012:role/ztg",
+		"provider": "aws_secrets_manager", "name": "arn:aws:secretsmanager:us-east-1:123456789012:secret:shop-AbCdEf", "settings": body{"role_arn": "arn:aws:iam::123456789012:role/ztg"},
 	}}
 	create := func() {
 		c.ok("POST", "connectors", body{"slug": "shop", "kind": "mcp", "base_url": fields["base_url"], "secret": fields["secret"]})

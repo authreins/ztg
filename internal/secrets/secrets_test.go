@@ -11,12 +11,15 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/credentials/ec2rolecreds"
+	"github.com/aws/aws-sdk-go-v2/feature/ec2/imds"
 
 	"github.com/authreins/ztg/pkg/contracts"
 	"github.com/authreins/ztg/pkg/ext"
@@ -84,7 +87,7 @@ func (f *fakeAWS) resolver() *AWS {
 }
 
 func awsRef(externalID string) contracts.SecretRef {
-	return contracts.SecretRef{Provider: contracts.SecretAWS, Name: secretARN, RoleARN: roleARN, ExternalID: externalID}
+	return contracts.SecretRef{Provider: contracts.SecretAWS, Name: secretARN, Settings: map[string]string{"role_arn": roleARN}, ExternalID: externalID}
 }
 
 func TestAWS(t *testing.T) {
@@ -122,7 +125,7 @@ func TestAWS(t *testing.T) {
 	get(tenantA, awsRef("ext-b"))
 	counts("another external ID", 3, 4)
 	other := awsRef("ext-a")
-	other.RoleARN += "2"
+	other.Settings["role_arn"] += "2"
 	get(tenantA, other)
 	counts("another role", 4, 5)
 
@@ -177,8 +180,8 @@ func TestAWSRefusesBadRefs(t *testing.T) {
 	a := f.resolver()
 	for name, edit := range map[string]func(*contracts.SecretRef){
 		"no external ID":       func(r *contracts.SecretRef) { r.ExternalID = "" },
-		"no role":              func(r *contracts.SecretRef) { r.RoleARN = "" },
-		"a key as the role":    func(r *contracts.SecretRef) { r.RoleARN = canary },
+		"no role":              func(r *contracts.SecretRef) { r.Settings = nil },
+		"a key as the role":    func(r *contracts.SecretRef) { r.Settings["role_arn"] = canary },
 		"a key as the secret":  func(r *contracts.SecretRef) { r.Name = canary },
 		"another service":      func(r *contracts.SecretRef) { r.Name = "arn:aws:s3:eu-west-1:123456789012:secret:x" },
 		"a host as the region": func(r *contracts.SecretRef) { r.Name = "arn:aws:secretsmanager:evil.example/:123456789012:secret:x" },
@@ -195,6 +198,85 @@ func TestAWSRefusesBadRefs(t *testing.T) {
 	}
 	if n := len(f.assumes) + len(f.reads); n != 0 {
 		t.Errorf("%d requests were sent for refused references", n)
+	}
+}
+
+// TestAWSExplainsErrors uses the answers that AWS gives while somebody sets it up.
+func TestAWSExplainsErrors(t *testing.T) {
+	const sts = `<ErrorResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><Error><Type>Sender</Type><Code>%s</Code><Message>%s</Message></Error></ErrorResponse>`
+	login := func(w http.ResponseWriter) {
+		_, _ = fmt.Fprintf(w, `<AssumeRoleResponse><AssumeRoleResult><Credentials><AccessKeyId>A</AccessKeyId><SecretAccessKey>s</SecretAccessKey>
+			<SessionToken>t</SessionToken><Expiration>%s</Expiration></Credentials></AssumeRoleResult></AssumeRoleResponse>`, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
+	}
+	for name, tt := range map[string]struct{ onRole, onSecret, want string }{
+		"wrong trust policy": {onRole: "AccessDenied", want: "trust policy"},
+		"wrong login":        {onRole: "InvalidClientTokenId", want: "does not accept ZTG's own login"},
+		"role may not read":  {onSecret: "AccessDeniedException", want: "secretsmanager:GetSecretValue"},
+		"no such secret":     {onSecret: "ResourceNotFoundException", want: "no such secret"},
+		"something else":     {onSecret: "InvalidRequestException", want: "read secret from AWS"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Header.Get("X-Amz-Target") != "":
+					w.Header().Set("Content-Type", "application/x-amz-json-1.1")
+					w.WriteHeader(http.StatusBadRequest)
+					_, _ = fmt.Fprintf(w, `{"__type": %q, "Message": "what AWS says"}`, tt.onSecret)
+				case tt.onRole != "":
+					w.WriteHeader(http.StatusForbidden)
+					_, _ = fmt.Fprintf(w, sts, tt.onRole, "what AWS says")
+				default:
+					login(w)
+				}
+			}))
+			defer s.Close()
+			a := NewAWS(aws.Config{Region: "us-east-1", BaseEndpoint: &s.URL, Credentials: aws.AnonymousCredentials{}})
+			_, err := a.Resolve(t.Context(), tenantA, awsRef("ext-a"))
+			if err == nil || !strings.Contains(err.Error(), tt.want) || !strings.Contains(err.Error(), "what AWS says") {
+				t.Errorf("error = %v", err)
+			}
+		})
+	}
+
+	t.Run("no login at all", func(t *testing.T) {
+		s := httptest.NewServer(http.NotFoundHandler()) // a server that is not in AWS has no login to offer
+		defer s.Close()
+		a := NewAWS(aws.Config{Region: "us-east-1", Credentials: ec2rolecreds.New(func(o *ec2rolecreds.Options) {
+			o.Client = imds.New(imds.Options{Endpoint: s.URL, Retryer: aws.NopRetryer{}})
+		})})
+		if _, err := a.Resolve(t.Context(), tenantA, awsRef("ext-a")); err == nil || !strings.Contains(err.Error(), "no AWS login of its own") {
+			t.Errorf("error = %v", err)
+		}
+	})
+}
+
+// TestAWSAccount reads a secret from a real AWS account, as deploy/AWS.md sets it up. ZTG's own
+// login comes from the usual places, such as AWS_ACCESS_KEY_ID.
+func TestAWSAccount(t *testing.T) {
+	ref := contracts.SecretRef{
+		Provider: contracts.SecretAWS, Name: os.Getenv("ZTG_TEST_AWS_SECRET_ARN"),
+		Settings: map[string]string{"role_arn": os.Getenv("ZTG_TEST_AWS_ROLE_ARN")}, ExternalID: os.Getenv("ZTG_TEST_AWS_EXTERNAL_ID"),
+	}
+	if ref.Name == "" {
+		t.Skip("set ZTG_TEST_AWS_SECRET_ARN, ZTG_TEST_AWS_ROLE_ARN and ZTG_TEST_AWS_EXTERNAL_ID to run this")
+	}
+	r, err := NewRouter(t.Context(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret, err := r.Resolve(t.Context(), tenantA, ref)
+	defer clear(secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("read a secret of %d bytes", len(secret))
+
+	ref.ExternalID += "-other"
+	if other, err := r.Resolve(t.Context(), tenantA, ref); err == nil {
+		clear(other)
+		t.Error("the role does not ask for the external ID, so any tenant of a shared gateway could use it")
+	} else {
+		t.Logf("with another external ID: %v", err)
 	}
 }
 

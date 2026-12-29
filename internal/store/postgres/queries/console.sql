@@ -118,23 +118,23 @@ AND l.seq > sqlc.arg(after)::bigint
 AND (sqlc.arg(agent)::text = '' OR a.slug = sqlc.arg(agent)::text) AND (sqlc.arg(decision)::text = '' OR e.doc ->> 'decision' = sqlc.arg(decision)::text)
 ORDER BY l.seq DESC LIMIT sqlc.arg(max_rows);
 
--- An empty slug means all of them. The external ID is the tenant's own, for its AWS roles.
+-- An empty slug means all of them. The external ID is the tenant's own, for its vaults.
 -- name: ListConnectors :many
-SELECT c.slug, c.kind, c.base_url, c.profile, c.secret_provider, c.secret_ref, c.aws_role_arn, c.lockfile_json, c.created_at, c.updated_at
+SELECT c.slug, c.kind, c.base_url, c.profile, c.secret_provider, c.secret_ref, c.secret_settings, c.lockfile_json, c.created_at, c.updated_at
 FROM connectors c WHERE c.tenant_id = sqlc.arg(tenant_id) AND (c.slug = sqlc.arg(slug)::text OR sqlc.arg(slug)::text = '') ORDER BY c.slug;
 
 -- name: GetExternalID :one
 SELECT aws_external_id::text FROM tenants WHERE id = $1;
 
 -- name: InsertConnector :exec
-INSERT INTO connectors (tenant_id, id, slug, kind, base_url, profile, secret_provider, secret_ref, aws_role_arn)
+INSERT INTO connectors (tenant_id, id, slug, kind, base_url, profile, secret_provider, secret_ref, secret_settings)
 VALUES ($1, gen_random_uuid(), $2, $3, $4, $5, $6, $7, $8);
 
 -- Another address can be another server, so its tools need new approvals.
 -- name: UpdateConnector :execrows
 UPDATE connectors SET lockfile_json = CASE WHEN base_url = sqlc.arg(base_url) THEN lockfile_json ELSE '{}' END,
     base_url = sqlc.arg(base_url), profile = sqlc.narg(profile), secret_provider = sqlc.arg(secret_provider),
-    secret_ref = sqlc.narg(secret_ref), aws_role_arn = sqlc.narg(aws_role_arn), updated_at = now()
+    secret_ref = sqlc.narg(secret_ref), secret_settings = sqlc.arg(secret_settings), updated_at = now()
 WHERE tenant_id = sqlc.arg(tenant_id) AND slug = sqlc.arg(slug);
 
 -- name: DeleteConnector :execrows

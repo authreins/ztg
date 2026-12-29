@@ -3,7 +3,7 @@
 export type Role = "viewer" | "approver" | "admin";
 export type User = { id: string; email: string; role: Role };
 
-export type Secret = { provider: "aws_secrets_manager" | "local_env" | "mock_sandbox"; name?: string; role_arn?: string };
+export type Secret = { provider: "aws_secrets_manager" | "local_env" | "mock_sandbox"; name?: string; settings?: Record<string, string> };
 export type ToolState = "quarantined" | "approved" | "changed" | "missing";
 export type Connector = {
   slug: string;
@@ -24,7 +24,7 @@ export type Tool = {
   untrusted: boolean;
 };
 export type ConnectorDetail = Connector & { tool_list: Tool[] };
-export type Connectors = { connectors: Connector[]; aws_external_id: string };
+export type Connectors = { connectors: Connector[]; external_id: string };
 export type Profile = { name: string; kind: Connector["kind"]; built_in: boolean };
 
 export type CallerMode = "single_owner" | "shared_bot" | "autonomous";
