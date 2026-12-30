@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { controlURL } from "@/lib/control-url";
+import { controlURL } from "@authreins/console/lib/control-url";
 
 // Forwards the API to ztg-control, so that the session cookie belongs to the console's own
 // address. This is not next.config's rewrites, because those are fixed at build time.

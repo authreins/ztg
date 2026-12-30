@@ -1,0 +1,106 @@
+/* The names follow shadcn/ui, so its components fit in without changes. */
+@theme {
+  --color-*: initial;
+  --color-transparent: transparent;
+  --color-background: #fff;
+  --color-foreground: #121317;
+  --color-card: #fff;
+  --color-muted: #f5f5f6;
+  --color-muted-foreground: #55575f;
+  --color-faint: #6c6e77;
+  --color-border: #e7e7ec;
+  --color-ring: #8826D9;
+  --color-ring-soft: #f5ecfd;
+  --color-white: #fff;
+  --color-canvas: #f7f7f9;
+  --color-primary: #8826D9;
+  --color-primary-strong: #721DB9;
+  --color-primary-foreground: #fff;
+  --color-deep: #16161d;
+  --color-deep-foreground: #f4f4f5;
+  --color-ok: #047857;
+  --color-ok-soft: #e8f6f0;
+  --color-wait: #9a5b00;
+  --color-wait-soft: #fdf3df;
+  --color-destructive: #c01f45;
+  --color-destructive-soft: #fdecef;
+  /* Marks in the strip of calls, checked for people who mix up red and green. */
+  --color-ok-mark: #0b8f68;
+  --color-wait-mark: #d98a00;
+  --color-no-mark: #d02a52;
+  --shadow-xs: 0 1px 2px rgb(18 19 23 / 0.05);
+  --shadow-button: 0 1px 2px rgb(114 29 185 / 0.3), 0 8px 18px -10px rgb(136 38 217 / 0.55);
+  --shadow-sheet: 0 0 0 1px rgb(18 19 23 / 0.06), 0 1px 3px rgb(18 19 23 / 0.07);
+  --shadow-card: 0 1px 2px rgb(18 19 23 / 0.04), 0 18px 44px -20px rgb(136 38 217 / 0.2);
+}
+
+@theme inline {
+  --font-sans: var(--font-geist-sans), system-ui, sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, monospace;
+}
+
+@layer base {
+  :root {
+    color-scheme: light;
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-ring);
+    outline-offset: 2px;
+  }
+  /* A subtle breath of brand colour at the top of a clean white ground. */
+  .glow {
+    background:
+      radial-gradient(56rem 26rem at 88% -8rem, rgb(136 38 217 / 0.09), transparent 70%),
+      radial-gradient(48rem 22rem at 18% -10rem, rgb(168 85 247 / 0.06), transparent 70%),
+      #fcfcfd;
+  }
+  .glow-middle {
+    background: radial-gradient(26rem 15rem at 50% 0, rgb(136 38 217 / 0.09), transparent 72%), #fff;
+  }
+  /* The browser's own arrow sticks to the edge, whatever the padding. */
+  select {
+    appearance: none;
+    padding-right: 2.5rem;
+    background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%2355575f' stroke-width='1.6'%3E%3Cpath d='m2.5 4.5 3.5 3.5 3.5-3.5'/%3E%3C/svg%3E")
+      right 0.9rem center / 0.75rem no-repeat;
+  }
+  button:not(:disabled) {
+    cursor: pointer;
+  }
+}
+
+@keyframes flow-beam {
+  0% {
+    stroke-dashoffset: 120;
+    opacity: 0;
+  }
+  20% {
+    opacity: 1;
+  }
+  85% {
+    opacity: 1;
+  }
+  100% {
+    stroke-dashoffset: -120;
+    opacity: 0;
+  }
+}
+
+.animate-beam {
+  stroke-dasharray: 28 200;
+  animation: flow-beam 1.2s ease-in-out forwards;
+}
+
+.animate-beam-out {
+  stroke-dasharray: 28 200;
+  animation: flow-beam 1.2s 0.75s ease-out forwards;
+  opacity: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-beam,
+  .animate-beam-out {
+    animation: none;
+    opacity: 0;
+  }
+}

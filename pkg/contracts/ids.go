@@ -52,6 +52,7 @@ func ParseApprovalID(s string) (ApprovalID, error)       { return parseID[approv
 func ParseAuditID(s string) (AuditID, error)             { return parseID[auditKind](s) }
 func ParseReservationID(s string) (ReservationID, error) { return parseID[reservationKind](s) }
 func ParseTokenID(s string) (TokenID, error)             { return parseID[tokenKind](s) }
+func ParseUserID(s string) (UserID, error)               { return parseID[userKind](s) }
 
 // parseID accepts only the canonical lowercase form. uuid.Parse also takes braces,
 // URNs and undashed input, which would give one tenant several spellings.

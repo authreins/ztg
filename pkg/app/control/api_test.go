@@ -192,7 +192,7 @@ func TestEveryRouteChecksTheRole(t *testing.T) {
 
 func TestAPIRefusesOtherSites(t *testing.T) {
 	c := newConsole(idleGateway(t))
-	for origin, want := range map[string]int{"https://evil.example": 403, "http://localhost:3000": 204} {
+	for origin, want := range map[string]int{"https://evil.example": 403, "http://localhost:3200": 204} {
 		r := httptest.NewRequestWithContext(t.Context(), "POST", "/api/v1/kill-switches", strings.NewReader(`{"scope": "tenant", "on": true}`))
 		r.Header.Set("Content-Type", "application/json")
 		r.Header.Set("X-User", "admin")

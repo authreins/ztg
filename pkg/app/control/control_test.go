@@ -65,7 +65,7 @@ func newConfig(t *testing.T) Config {
 	}
 	u.Path = "/" + name
 	return Config{
-		ListenAddr: "127.0.0.1:0", PublicURL: "http://localhost:3000", GatewayURL: "https://gateway.test",
+		ListenAddr: "127.0.0.1:0", PublicURL: "http://localhost:3200", GatewayURL: "https://gateway.test",
 		// The other tests give the roles this password too, and the roles are shared.
 		AdminDatabaseURL: u.String(), DatabasePassword: "ztg_dev_only", MasterKey: bytes.Repeat([]byte{7}, 32),
 		RedisURL: testRedisURL, bcryptCost: bcrypt.MinCost, maintainPause: 50 * time.Millisecond,
@@ -333,7 +333,7 @@ func TestConfigFromEnv(t *testing.T) {
 	if yes, err := proxy.AllowPrivate("yes"); yes || err == nil {
 		t.Errorf("ALLOW_PRIVATE_UPSTREAMS=yes = %t, %v", yes, err)
 	}
-	if cfg.ListenAddr != ":8080" || cfg.PublicURL != "http://localhost:3000" || cfg.GatewayURL != "http://localhost:8443" {
+	if cfg.ListenAddr != ":8080" || cfg.PublicURL != "http://localhost:3200" || cfg.GatewayURL != "http://localhost:8443" {
 		t.Errorf("defaults = %q, %q, %q", cfg.ListenAddr, cfg.PublicURL, cfg.GatewayURL)
 	}
 	u, err := roleURL(cfg, appRole)
@@ -368,3 +368,102 @@ func TestConfigFromEnv(t *testing.T) {
 		t.Errorf("error = %v, want every missing variable at once", err)
 	}
 }
+
+type stubAuthProvider struct {
+	id ext.Identity
+}
+
+func (s stubAuthProvider) Authenticate(r *http.Request) (ext.Identity, error) {
+	if r.Header.Get("X-Test-Auth") != "ok" {
+		return ext.Identity{}, ext.ErrUnauthenticated
+	}
+	return s.id, nil
+}
+
+func TestProvisioningAndExtensionRoutes(t *testing.T) {
+	cfg := newConfig(t)
+	var auth stubAuthProvider
+	hooks := ext.ControlHooks{
+		Edition: "test-multi",
+		Auth:    stubAuthProviderFunc(func(r *http.Request) (ext.Identity, error) { return auth.Authenticate(r) }),
+		Routes: func(mux *http.ServeMux, rc ext.RouteContext) {
+			mux.Handle("GET /api/v1/ext/whoami", rc.Require(contracts.RoleViewer, func(w http.ResponseWriter, r *http.Request) {
+				id, ok := rc.Identity(r)
+				if !ok {
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+				w.WriteHeader(http.StatusOK)
+				_, _ = fmt.Fprintf(w, "%s:%s", id.Tenant, id.User)
+			}))
+			mux.Handle("POST /api/v1/ext/admin-only", rc.Require(contracts.RoleAdmin, func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusNoContent)
+			}))
+		},
+	}
+	app, _ := start(t, cfg, hooks)
+
+	// GET /healthz responds 200 without auth.
+	hw := httptest.NewRecorder()
+	app.Handler().ServeHTTP(hw, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/healthz", nil))
+	if hw.Code != http.StatusOK {
+		t.Fatalf("GET /healthz = %d, want 200", hw.Code)
+	}
+
+	// EnsureTenant is idempotent; first user becomes admin, second becomes viewer.
+	tid, err := app.EnsureTenant(t.Context(), "acme-one", "Acme One")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tid2, err := app.EnsureTenant(t.Context(), "acme-one", "Acme One")
+	if err != nil || tid2 != tid {
+		t.Fatalf("second EnsureTenant = (%v, %v), want %v", tid2, err, tid)
+	}
+	u1, created, err := app.EnsureUser(t.Context(), tid, "admin@acme.test", 0)
+	if err != nil || !created || u1.Role != contracts.RoleAdmin {
+		t.Fatalf("first EnsureUser = (%+v, %v, %v), want admin", u1, created, err)
+	}
+	u2, created, err := app.EnsureUser(t.Context(), tid, "viewer@acme.test", 0)
+	if err != nil || !created || u2.Role != contracts.RoleViewer {
+		t.Fatalf("second EnsureUser = (%+v, %v, %v), want viewer", u2, created, err)
+	}
+
+	// Refuses demoting the last admin, allows after promoting a second admin.
+	if err := app.SetUserRole(t.Context(), tid, u1.ID, contracts.RoleViewer); !errors.Is(err, ErrLastAdmin) {
+		t.Fatalf("demote last admin = %v, want ErrLastAdmin", err)
+	}
+	if err := app.SetUserRole(t.Context(), tid, u2.ID, contracts.RoleAdmin); err != nil {
+		t.Fatalf("promote u2 = %v", err)
+	}
+	if err := app.SetUserRole(t.Context(), tid, u1.ID, contracts.RoleApprover); err != nil {
+		t.Fatalf("demote u1 after promoting u2 = %v", err)
+	}
+
+	users, err := app.ListUsers(t.Context(), tid)
+	if err != nil || len(users) != 2 {
+		t.Fatalf("ListUsers = (%d, %v), want 2", len(users), err)
+	}
+
+	// Extension route enforces auth + role.
+	auth.id = ext.Identity{Tenant: tid, User: u1.ID} // now approver
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/ext/whoami", nil)
+	req.Header.Set("X-Test-Auth", "ok")
+	w := httptest.NewRecorder()
+	app.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusOK || w.Body.String() != fmt.Sprintf("%s:%s", tid, u1.ID) {
+		t.Fatalf("whoami = %d %q", w.Code, w.Body.String())
+	}
+
+	reqAdmin := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/ext/admin-only", nil)
+	reqAdmin.Header.Set("X-Test-Auth", "ok")
+	reqAdmin.Header.Set("Origin", cfg.PublicURL)
+	wAdmin := httptest.NewRecorder()
+	app.Handler().ServeHTTP(wAdmin, reqAdmin)
+	if wAdmin.Code != http.StatusForbidden {
+		t.Fatalf("approver hitting admin-only route = %d, want 403", wAdmin.Code)
+	}
+}
+
+type stubAuthProviderFunc func(*http.Request) (ext.Identity, error)
+
+func (f stubAuthProviderFunc) Authenticate(r *http.Request) (ext.Identity, error) { return f(r) }

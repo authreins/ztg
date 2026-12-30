@@ -12,6 +12,17 @@ import (
 	"github.com/authreins/ztg/pkg/contracts"
 )
 
+const countAdmins = `-- name: CountAdmins :one
+SELECT count(*)::int FROM users WHERE tenant_id = $1 AND role = 'admin'
+`
+
+func (q *Queries) CountAdmins(ctx context.Context, tenantID contracts.TenantID) (int32, error) {
+	row := q.db.QueryRow(ctx, countAdmins, tenantID)
+	var column_1 int32
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const countAttempt = `-- name: CountAttempt :one
 INSERT INTO login_attempts AS a (tenant_id, email, tries, ends_at)
 VALUES ($1, $2, 1, $3)
@@ -185,6 +196,28 @@ func (q *Queries) GetUser(ctx context.Context, arg GetUserParams) (GetUserRow, e
 	return i, err
 }
 
+const getUserByEmail = `-- name: GetUserByEmail :one
+SELECT id, email, role FROM users WHERE tenant_id = $1 AND email = $2
+`
+
+type GetUserByEmailParams struct {
+	TenantID contracts.TenantID
+	Email    string
+}
+
+type GetUserByEmailRow struct {
+	ID    contracts.UserID
+	Email string
+	Role  string
+}
+
+func (q *Queries) GetUserByEmail(ctx context.Context, arg GetUserByEmailParams) (GetUserByEmailRow, error) {
+	row := q.db.QueryRow(ctx, getUserByEmail, arg.TenantID, arg.Email)
+	var i GetUserByEmailRow
+	err := row.Scan(&i.ID, &i.Email, &i.Role)
+	return i, err
+}
+
 const hasUsers = `-- name: HasUsers :one
 SELECT EXISTS (SELECT 1 FROM users WHERE tenant_id = $1)
 `
@@ -249,6 +282,36 @@ func (q *Queries) InsertUser(ctx context.Context, arg InsertUserParams) error {
 	return err
 }
 
+const listUsers = `-- name: ListUsers :many
+SELECT id, email, role FROM users WHERE tenant_id = $1 ORDER BY created_at, id
+`
+
+type ListUsersRow struct {
+	ID    contracts.UserID
+	Email string
+	Role  string
+}
+
+func (q *Queries) ListUsers(ctx context.Context, tenantID contracts.TenantID) ([]ListUsersRow, error) {
+	rows, err := q.db.Query(ctx, listUsers, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListUsersRow
+	for rows.Next() {
+		var i ListUsersRow
+		if err := rows.Scan(&i.ID, &i.Email, &i.Role); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const setPassword = `-- name: SetPassword :execrows
 UPDATE users SET password_hash = $1
 WHERE tenant_id = $2 AND id = $3 AND password_hash = $4
@@ -268,6 +331,24 @@ func (q *Queries) SetPassword(ctx context.Context, arg SetPasswordParams) (int64
 		arg.ID,
 		arg.OldHash,
 	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const updateUserRole = `-- name: UpdateUserRole :execrows
+UPDATE users SET role = $3 WHERE tenant_id = $1 AND id = $2
+`
+
+type UpdateUserRoleParams struct {
+	TenantID contracts.TenantID
+	ID       contracts.UserID
+	Role     string
+}
+
+func (q *Queries) UpdateUserRole(ctx context.Context, arg UpdateUserRoleParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateUserRole, arg.TenantID, arg.ID, arg.Role)
 	if err != nil {
 		return 0, err
 	}

@@ -42,11 +42,11 @@ docker compose up -d --wait
 docker compose logs ztg-control | grep setup_code
 ```
 
-Is port 3000 or 8443 taken? Add `ZTG_CONSOLE_PORT=3001` or `ZTG_GATEWAY_PORT=8444` to `.env`, and run `docker compose up -d --wait` again.
+Is port 3200 or 8443 taken? Add `ZTG_CONSOLE_PORT=3201` or `ZTG_GATEWAY_PORT=8444` to `.env`, and run `docker compose up -d --wait` again.
 
 ### 2. Attach `stripe-safe` in Shadow or Enforce mode
 
-Open http://localhost:3000 and make the admin account with the setup code from step 1. The console then walks through five steps:
+Open http://localhost:3200 and make the admin account with the setup code from step 1. The console then walks through five steps:
 
 1. **Add a connector:** leave "Stripe, for Claude Code" selected, choose "A variable on this server", and enter `ZTG_SECRET_STRIPE` (the variable name, not the key—or configure [AWS Secrets Manager](deploy/AWS.md)).
 2. **Approve its tools:** select the tools you want exposed. Unlisted upstream tools stay quarantined, and policy still decides every call.

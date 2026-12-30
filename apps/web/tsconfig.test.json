@@ -10,16 +10,13 @@
     "esModuleInterop": true,
     "skipLibCheck": true,
     "outDir": ".test-dist",
-    "rootDir": ".",
-    "paths": {
-      "@/*": ["./*"]
-    }
+    "rootDir": "../../packages/console/src/lib"
   },
   "include": [
-    "lib/api.ts",
-    "lib/calls.ts",
-    "lib/vaults.ts",
-    "lib/types.ts",
-    "lib/*.test.ts"
+    "../../packages/console/src/lib/api.ts",
+    "../../packages/console/src/lib/calls.ts",
+    "../../packages/console/src/lib/vaults.ts",
+    "../../packages/console/src/lib/types.ts",
+    "../../packages/console/src/lib/*.test.ts"
   ]
 }

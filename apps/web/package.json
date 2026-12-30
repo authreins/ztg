@@ -6,14 +6,15 @@
     "node": ">=20.9.0"
   },
   "scripts": {
-    "dev": "next dev",
+    "dev": "next dev -p 3200",
     "build": "next build",
-    "start": "next start",
+    "start": "next start -p 3200",
     "lint": "eslint --max-warnings 0 .",
     "typecheck": "next typegen && tsc --noEmit",
-    "test": "rm -rf .test-dist && tsc -p tsconfig.test.json && node --test .test-dist/lib/*.test.js && rm -rf .test-dist"
+    "test": "rm -rf .test-dist && tsc -p tsconfig.test.json && node --test .test-dist/*.test.js && rm -rf .test-dist"
   },
   "dependencies": {
+    "@authreins/console": "file:../../packages/console",
     "geist": "1.10.0",
     "next": "16.5.3",
     "react": "19.3.1",

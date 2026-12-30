@@ -121,9 +121,13 @@ func (a *App) routes(ctx context.Context, hooks ext.ControlHooks) (http.Handler,
 		return nil, err
 	}
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
 	if hooks.Auth != nil {
 		mux.Handle("GET /api/v1/auth/session", login.Require(hooks.Auth, a.store, a.log, http.HandlerFunc(login.ShowUser)))
 		a.addAPI(mux, hooks.Auth, hooks)
+		a.mountExtensions(mux, hooks.Auth, hooks)
 		return httpjson.Protect(origin, mux)
 	}
 	local, err := a.localLogin(ctx)
@@ -136,6 +140,7 @@ func (a *App) routes(ctx context.Context, hooks ext.ControlHooks) (http.Handler,
 	}
 	mux.Handle("/api/v1/auth/", h)
 	a.addAPI(mux, local, hooks)
+	a.mountExtensions(mux, local, hooks)
 	return httpjson.Protect(origin, mux)
 }
 

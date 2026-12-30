@@ -48,6 +48,13 @@ func TestNewIDIsUsable(t *testing.T) {
 	if parsed, err := ParseAgentID(id.String()); err != nil || parsed != id {
 		t.Fatalf("round trip of %q = %q, %v", id, parsed, err)
 	}
+	uid := NewUserID()
+	if parsed, err := ParseUserID(uid.String()); err != nil || parsed != uid {
+		t.Fatalf("round trip of user %q = %q, %v", uid, parsed, err)
+	}
+	if _, err := ParseUserID("not-a-uuid"); err == nil {
+		t.Fatal("ParseUserID accepted invalid UUID")
+	}
 }
 
 func TestZeroIDDoesNotMarshal(t *testing.T) {

@@ -1,8 +1,8 @@
 import type { Metadata } from "next";
 import { redirect } from "next/navigation";
-import { Flow } from "@/components/flow";
-import { Logo } from "@/components/logo";
-import { needsSetup, sessionUser } from "@/lib/session";
+import { Flow } from "@authreins/console/components/flow";
+import { Logo } from "@authreins/console/components/logo";
+import { needsSetup, sessionUser } from "@authreins/console/lib/session";
 import { SignInForm } from "./form";
 
 export const metadata: Metadata = { title: "Sign in" };

@@ -2,11 +2,11 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useState, type SubmitEvent } from "react";
-import { Button } from "@/components/button";
-import { Field } from "@/components/field";
-import { Icon, type IconName } from "@/components/icon";
-import { Countdown } from "@/components/time";
-import { send, type ApiError } from "@/lib/api";
+import { Button } from "@authreins/console/components/button";
+import { Field } from "@authreins/console/components/field";
+import { Icon, type IconName } from "@authreins/console/components/icon";
+import { Countdown } from "@authreins/console/components/time";
+import { send, type ApiError } from "@authreins/console/lib/api";
 
 // Which field an error is about. Errors about the whole form are not listed.
 const fieldOf: Record<string, string> = {

@@ -45,7 +45,7 @@ func (Config) Format(f fmt.State, _ rune) { _, _ = fmt.Fprint(f, "control.Config
 func ConfigFromEnv(getenv func(string) string) (Config, error) {
 	cfg := Config{
 		ListenAddr:       cmp.Or(getenv("ZTG_LISTEN_ADDR"), ":8080"),
-		PublicURL:        cmp.Or(getenv("ZTG_PUBLIC_URL"), "http://localhost:3000"),
+		PublicURL:        cmp.Or(getenv("ZTG_PUBLIC_URL"), "http://localhost:3200"),
 		AdminDatabaseURL: getenv("ZTG_ADMIN_DATABASE_URL"),
 		DatabasePassword: getenv("ZTG_DATABASE_PASSWORD"),
 		RedisURL:         getenv("ZTG_REDIS_URL"),

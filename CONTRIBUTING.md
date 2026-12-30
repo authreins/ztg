@@ -22,7 +22,7 @@ set -a; . deploy/oss/.env; set +a
 go run ./cmd/ztg-control                     # prints the setup code
 ```
 
-In a second terminal, load the same settings and start the console, then open http://localhost:3000:
+In a second terminal, load the same settings and start the console, then open http://localhost:3200:
 
 ```sh
 set -a; . deploy/oss/.env; set +a

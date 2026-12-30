@@ -72,6 +72,18 @@ type NoopAuditSink struct{}
 
 func (NoopAuditSink) Export(context.Context, []contracts.AuditEvent) error { return nil }
 
+// RouteContext exposes core authentication and role checks to extension HTTP routes so they
+// run behind the same AuthProvider and cross-origin protection as the built-in API.
+type RouteContext struct {
+	// Require wraps h so only authenticated users with at least minRole may call it.
+	Require func(minRole contracts.Role, h http.HandlerFunc) http.Handler
+	// Identity returns the verified Identity stored on r.Context() by Require.
+	Identity func(r *http.Request) (Identity, bool)
+}
+
+// RouteRegistrar mounts additional HTTP routes on the control plane's ServeMux.
+type RouteRegistrar func(mux *http.ServeMux, rc RouteContext)
+
 // ControlHooks extends the management plane.
 type ControlHooks struct {
 	// SingleTenant turns off the shared-deployment safeguards. It is opt-in, so
@@ -83,6 +95,8 @@ type ControlHooks struct {
 	Auth         AuthProvider
 	Entitlements Entitlements
 	AuditSink    AuditSink
+	// Routes optionally mounts additional HTTP routes on the control plane.
+	Routes RouteRegistrar
 }
 
 // RuntimeHooks extends the runtime plane.

@@ -7,6 +7,18 @@ INSERT INTO users (tenant_id, id, email, role, password_hash) VALUES ($1, $2, $3
 -- name: GetUser :one
 SELECT id, email, role FROM users WHERE tenant_id = $1 AND id = $2;
 
+-- name: GetUserByEmail :one
+SELECT id, email, role FROM users WHERE tenant_id = $1 AND email = $2;
+
+-- name: ListUsers :many
+SELECT id, email, role FROM users WHERE tenant_id = $1 ORDER BY created_at, id;
+
+-- name: CountAdmins :one
+SELECT count(*)::int FROM users WHERE tenant_id = $1 AND role = 'admin';
+
+-- name: UpdateUserRole :execrows
+UPDATE users SET role = $3 WHERE tenant_id = $1 AND id = $2;
+
 -- name: GetPassword :one
 SELECT id, email, role, password_hash FROM users WHERE tenant_id = $1 AND email = $2;
 

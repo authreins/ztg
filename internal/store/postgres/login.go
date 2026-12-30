@@ -13,7 +13,12 @@ import (
 	"github.com/authreins/ztg/pkg/contracts"
 )
 
-var _ login.Store = (*Store)(nil)
+var (
+	_ login.Store = (*Store)(nil)
+
+	// ErrLastAdmin reports an attempt to demote the only admin of a tenant.
+	ErrLastAdmin = errors.New("a tenant must keep at least one admin")
+)
 
 func (s *Store) HasUsers(ctx context.Context) (has bool, err error) {
 	err = s.InTenant(ctx, func(id contracts.TenantID, q *sqlcgen.Queries) error {
@@ -21,6 +26,101 @@ func (s *Store) HasUsers(ctx context.Context) (has bool, err error) {
 		return err
 	})
 	return has, err
+}
+
+// EnsureUser finds a user by lowercase email in the context's tenant, or creates one without a
+// local password. When initialRole is zero, the first user of a tenant becomes admin and later
+// users become viewer.
+func (s *Store) EnsureUser(ctx context.Context, email string, initialRole contracts.Role) (u login.User, created bool, err error) {
+	err = s.InTenant(ctx, func(id contracts.TenantID, q *sqlcgen.Queries) error {
+		if _, err := q.LockPolicyState(ctx, id); err != nil {
+			return fmt.Errorf("lock the tenant: %w", err)
+		}
+		if row, err := q.GetUserByEmail(ctx, sqlcgen.GetUserByEmailParams{TenantID: id, Email: email}); err == nil {
+			u, err = consoleUser(row.ID, row.Email, row.Role)
+			return err
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		role := initialRole
+		if role == 0 {
+			has, err := q.HasUsers(ctx, id)
+			if err != nil {
+				return err
+			}
+			if has {
+				role = contracts.RoleViewer
+			} else {
+				role = contracts.RoleAdmin
+			}
+		}
+		roleText, err := role.MarshalText()
+		if err != nil {
+			return err
+		}
+		u = login.User{ID: contracts.NewUserID(), Email: email, Role: role}
+		if err := q.InsertUser(ctx, sqlcgen.InsertUserParams{TenantID: id, ID: u.ID, Email: email, Role: string(roleText)}); err != nil {
+			return err
+		}
+		created = true
+		return nil
+	})
+	return u, created, err
+}
+
+// ListUsers returns every user in the context's tenant, oldest first.
+func (s *Store) ListUsers(ctx context.Context) (users []login.User, err error) {
+	err = s.InTenant(ctx, func(id contracts.TenantID, q *sqlcgen.Queries) error {
+		rows, err := q.ListUsers(ctx, id)
+		if err != nil {
+			return err
+		}
+		users = make([]login.User, 0, len(rows))
+		for _, row := range rows {
+			u, err := consoleUser(row.ID, row.Email, row.Role)
+			if err != nil {
+				return err
+			}
+			users = append(users, u)
+		}
+		return nil
+	})
+	return users, err
+}
+
+// SetUserRole changes one user's role in the context's tenant. It refuses to demote the last
+// admin of a tenant.
+func (s *Store) SetUserRole(ctx context.Context, user contracts.UserID, role contracts.Role) error {
+	roleText, err := role.MarshalText()
+	if err != nil {
+		return err
+	}
+	return s.InTenant(ctx, func(id contracts.TenantID, q *sqlcgen.Queries) error {
+		if _, err := q.LockPolicyState(ctx, id); err != nil {
+			return fmt.Errorf("lock the tenant: %w", err)
+		}
+		row, err := q.GetUser(ctx, sqlcgen.GetUserParams{TenantID: id, ID: user})
+		if err != nil {
+			return noUser(err)
+		}
+		if row.Role == "admin" && role != contracts.RoleAdmin {
+			admins, err := q.CountAdmins(ctx, id)
+			if err != nil {
+				return err
+			}
+			if admins <= 1 {
+				return ErrLastAdmin
+			}
+		}
+		n, err := q.UpdateUserRole(ctx, sqlcgen.UpdateUserRoleParams{TenantID: id, ID: user, Role: string(roleText)})
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return login.ErrNoUser
+		}
+		return nil
+	})
 }
 
 func (s *Store) CreateFirstAdmin(ctx context.Context, u login.User, passwordHash string) error {

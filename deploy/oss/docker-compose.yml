@@ -60,7 +60,7 @@ services:
       ZTG_ADMIN_DATABASE_URL: postgres://ztg_admin:${ZTG_POSTGRES_PASSWORD}@postgres:5432/ztg
       ZTG_DATABASE_PASSWORD: ${ZTG_DATABASE_PASSWORD:?Run ./setup.sh first}
       ZTG_REDIS_URL: redis://:${ZTG_REDIS_PASSWORD}@redis:6379/0
-      ZTG_PUBLIC_URL: http://localhost:${ZTG_CONSOLE_PORT:-3000}
+      ZTG_PUBLIC_URL: http://localhost:${ZTG_CONSOLE_PORT:-3200}
       ZTG_GATEWAY_URL: http://localhost:${ZTG_GATEWAY_PORT:-8443}
       ALLOW_PRIVATE_UPSTREAMS: ${ALLOW_PRIVATE_UPSTREAMS:-false}
     networks: [database, bus, console]
@@ -90,17 +90,17 @@ services:
   ztg-web:
     <<: *locked
     build:
-      context: ../../apps/web
-      dockerfile: ../../deploy/docker/Dockerfile.web
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile.web
     environment:
       ZTG_CONTROL_URL: http://ztg-control:8080
     ports:
-      - "127.0.0.1:${ZTG_CONSOLE_PORT:-3000}:3000"
+      - "127.0.0.1:${ZTG_CONSOLE_PORT:-3200}:3200"
     networks: [console]
     depends_on: [ztg-control]
     healthcheck:
       # The sign-in page asks ztg-control, so this checks both.
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/signin').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3200/signin').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
       interval: 3s
       timeout: 5s
       retries: 30
